@@ -132,9 +132,12 @@ export default function PlanifWayApp() {
   } | null>(null);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const isOffline = !browserOnline || settings.simulatedOffline;
   const incomingHandledRef = useRef(false);
+  const pullStartRef = useRef<{ y: number; x: number; armed: boolean } | null>(null);
 
   const activeTour = useMemo(
     () => tours.find((t) => t.id === activeTourId) ?? null,
@@ -503,6 +506,86 @@ export default function PlanifWayApp() {
   const go = (next: Screen) => {
     setSheet(null);
     setScreen(next);
+  };
+
+  const triggerPullRefresh = useCallback(async () => {
+    setIsRefreshing(true);
+    setPullDistance(64);
+    try {
+      const started = Date.now();
+      const [freshSettings, freshTours] = await Promise.all([
+        loadSettings(),
+        loadAllTours(),
+      ]);
+      setSettings(freshSettings);
+      setTours(freshTours);
+      setBrowserOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+
+      if (screen === "start") {
+        await detectStartGps();
+      }
+
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          await reg?.update();
+        } catch {
+          // Ignorer hors ligne
+        }
+      }
+
+      const elapsed = Date.now() - started;
+      if (elapsed < 450) {
+        await new Promise((resolve) => window.setTimeout(resolve, 450 - elapsed));
+      }
+      showNotice("Page actualisée");
+    } finally {
+      setIsRefreshing(false);
+      setPullDistance(0);
+    }
+  }, [screen, detectStartGps, showNotice]);
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isRefreshing || sheet !== null || screen === "splash" || screen === "recalculating") {
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".leaflet-container, input, textarea, select")) {
+      return;
+    }
+    const scrollable = target?.closest(".overflow-y-auto") as HTMLElement | null;
+    if (scrollable && scrollable.scrollTop > 2) return;
+    const mainEl = target?.closest("main") as HTMLElement | null;
+    if (mainEl && mainEl.scrollTop > 2) return;
+
+    pullStartRef.current = {
+      y: e.touches[0].clientY,
+      x: e.touches[0].clientX,
+      armed: true,
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!pullStartRef.current?.armed || isRefreshing) return;
+    const dy = e.touches[0].clientY - pullStartRef.current.y;
+    const dx = Math.abs(e.touches[0].clientX - pullStartRef.current.x);
+    if (dy <= 0 || dx > dy) {
+      pullStartRef.current = null;
+      if (pullDistance !== 0) setPullDistance(0);
+      return;
+    }
+    setPullDistance(Math.min(105, Math.round(dy * 0.45)));
+  };
+
+  const handleTouchEnd = () => {
+    if (!pullStartRef.current?.armed) return;
+    pullStartRef.current = null;
+    if (pullDistance >= 64) {
+      void triggerPullRefresh();
+    } else {
+      setPullDistance(0);
+    }
   };
 
   const handleGrantLocationOnboarding = async () => {
@@ -2352,9 +2435,50 @@ export default function PlanifWayApp() {
     <div className="min-h-screen bg-[#DCE3EA] text-[#172333] sm:flex sm:items-center sm:justify-center sm:p-6">
       <div
         data-theme={settings.darkMode ? "dark" : "light"}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         className="app-shell relative h-[100dvh] w-full overflow-hidden bg-[#F8FAFC] sm:h-[844px] sm:max-w-[390px] sm:rounded-[38px] sm:border-[7px] sm:border-[#18202A] sm:shadow-2xl"
       >
-        {content}
+        {(pullDistance > 8 || isRefreshing) && (
+          <div
+            className="pointer-events-none absolute inset-x-0 top-2 z-40 flex justify-center"
+            style={{
+              transform: `translateY(${Math.max(0, Math.round(pullDistance * 0.45) - 12)}px)`,
+            }}
+          >
+            <div className="flex items-center gap-2 rounded-full border border-[#DCE2E9] bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#123C74] shadow-md">
+              <span
+                className={`inline-block size-3.5 rounded-full border-2 border-[#123C74] border-t-transparent ${
+                  isRefreshing ? "animate-spin" : ""
+                }`}
+                style={
+                  !isRefreshing
+                    ? { transform: `rotate(${Math.min(360, pullDistance * 4)}deg)` }
+                    : undefined
+                }
+              />
+              <span>
+                {isRefreshing
+                  ? "Actualisation…"
+                  : pullDistance >= 64
+                    ? "Relâcher pour actualiser"
+                    : "Tirer pour actualiser"}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div
+          className="h-full"
+          style={{
+            transform: pullDistance > 0 ? `translateY(${Math.round(pullDistance * 0.35)}px)` : undefined,
+            transition: pullDistance === 0 || isRefreshing ? "transform 200ms ease-out" : "none",
+          }}
+        >
+          {content}
+        </div>
 
         {bannerNotice && (
           <div className="pointer-events-none absolute inset-x-4 top-4 z-50 flex justify-center">
