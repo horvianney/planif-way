@@ -175,16 +175,17 @@ export async function resolveGoogleMapsShortLink(
   }
 
   let currentUrl: URL = initialUrl;
+  let lastReason = "NO_COORDS";
 
   for (let hop = 0; hop < MAX_REDIRECTS; hop++) {
     const res = await fetcher(currentUrl.toString(), {
       method: "GET",
       redirect: "manual",
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml",
+        "User-Agent": "curl/8.7.1",
+        Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
         "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+        Cookie: "SOCS=CAESHAgBEhJnd3NfMjAyNDA1MTUtMF9SQzEaAmZyIAEaBgiA_-iyBg",
       },
     });
 
@@ -246,8 +247,13 @@ export async function resolveGoogleMapsShortLink(
       };
     }
 
+    if (!res.ok) {
+      lastReason = `UPSTREAM_${res.status}`;
+      break;
+    }
+
     const contentType = res.headers.get("content-type") ?? "";
-    if (res.ok && contentType.includes("text/html")) {
+    if (contentType.includes("text/html")) {
       const html = (await res.text()).slice(0, 260_000);
       const coordsFromBody = extractCoordsFromTextOrUrl(html);
       if (coordsFromBody) {
@@ -261,6 +267,13 @@ export async function resolveGoogleMapsShortLink(
           },
         };
       }
+      if (/consent\.google\./i.test(html) || /Before you continue/i.test(html)) {
+        lastReason = "CONSENT_WALL";
+      } else {
+        lastReason = `HTML_NO_COORDS_${html.length}`;
+      }
+    } else {
+      lastReason = `NON_HTML_${res.status}`;
     }
 
     break;
@@ -268,7 +281,11 @@ export async function resolveGoogleMapsShortLink(
 
   return {
     status: 422,
-    body: { ok: false, error: "Impossible d’extraire des coordonnées depuis ce lien Google Maps." },
+    body: {
+      ok: false,
+      code: lastReason,
+      error: "Impossible d’extraire des coordonnées depuis ce lien Google Maps.",
+    },
   };
 }
 
