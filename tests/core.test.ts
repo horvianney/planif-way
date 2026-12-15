@@ -1,0 +1,162 @@
+import { describe, expect, it } from "vitest";
+import { calculateNearestNeighborRoute, formatDistance, haversineMeters } from "@/lib/geo";
+import { parseBatchLocations, parseLocationLine } from "@/lib/parser";
+import type { Delivery } from "@/types/planif";
+import {
+  isAllowedInputShortUrl,
+  isAllowedRedirectTarget,
+  resolveGoogleMapsShortLink,
+} from "../functions/api/resolve-link";
+
+function makeDelivery(id: string, name: string, lat: number, lng: number, status: Delivery["status"] = "pending"): Delivery {
+  return {
+    id,
+    tourId: "tour-1",
+    lat,
+    lng,
+    rawInput: `${lat},${lng}`,
+    resolutionStatus: "resolved",
+    name,
+    phone: "",
+    amount: 5000,
+    status,
+    orderIndex: 0,
+    distanceFromPrevMeters: null,
+    createdAt: Date.now(),
+  };
+}
+
+describe("Parseur de liens et coordonnées (F2)", () => {
+  it("extrait ?q=lat,lng d'un lien Google Maps long", () => {
+    const res = parseLocationLine("https://maps.google.com/?q=6.1375,1.2123");
+    expect(res.kind).toBe("coordinates");
+    expect(res.lat).toBeCloseTo(6.1375, 4);
+    expect(res.lng).toBeCloseTo(1.2123, 4);
+  });
+
+  it("extrait @lat,lng et !3d...!4d...", () => {
+    const atRes = parseLocationLine("https://www.google.com/maps/place/Tokoin/@6.1402,1.2201,17z");
+    expect(atRes.kind).toBe("coordinates");
+    expect(atRes.lat).toBeCloseTo(6.1402, 4);
+
+    const pbRes = parseLocationLine("https://www.google.com/maps/place/Lome/data=!3m1!4b1!8m2!3d6.1812!4d1.1904");
+    expect(pbRes.kind).toBe("coordinates");
+    expect(pbRes.lat).toBeCloseTo(6.1812, 4);
+    expect(pbRes.lng).toBeCloseTo(1.1904, 4);
+  });
+
+  it("reconnaît les coordonnées brutes et un message WhatsApp contenant un lien", () => {
+    const raw = parseLocationLine("6.1318, 1.2255");
+    expect(raw.kind).toBe("coordinates");
+    expect(raw.lat).toBeCloseTo(6.1318, 4);
+
+    const wa = parseLocationLine("Position client Koffi : https://maps.google.com/?q=6.15,1.23");
+    expect(wa.kind).toBe("coordinates");
+    expect(wa.lat).toBeCloseTo(6.15, 2);
+  });
+
+  it("met en attente un lien court maps.app.goo.gl et rejette un lien non reconnu", () => {
+    const shortRes = parseLocationLine("https://maps.app.goo.gl/x7k9abc");
+    expect(shortRes.kind).toBe("short_link");
+    expect(shortRes.normalizedUrl).toBe("https://maps.app.goo.gl/x7k9abc");
+
+    const bad = parseLocationLine("maps.local/client-inconnu");
+    expect(bad.kind).toBe("invalid");
+  });
+
+  it("bloque au-delà de 10 livraisons et détecte les doublons", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `https://maps.google.com/?q=6.${10 + i},1.21`);
+    lines[1] = lines[0]; // doublon exact
+    const batch = parseBatchLocations(lines);
+    expect(batch.items).toHaveLength(10);
+    expect(batch.exceededLimit).toBe(true);
+    expect(batch.ignoredCount).toBe(2);
+    expect(batch.duplicateCount).toBe(1);
+    expect(batch.items[1].isDuplicate).toBe(true);
+  });
+});
+
+describe("Distance Haversine et tri plus proche voisin (F3)", () => {
+  it("calcule une distance Haversine cohérente et la formate correctement", () => {
+    const d = haversineMeters({ lat: 6.1375, lng: 1.2123 }, { lat: 6.1455, lng: 1.2123 });
+    expect(d).toBeGreaterThan(800);
+    expect(d).toBeLessThan(950);
+    expect(formatDistance(850)).toBe("850 m");
+    expect(formatDistance(2440)).toBe("2,4 km");
+  });
+
+  it("trie du plus proche au plus lointain sans retour au départ et exclut les annulées", () => {
+    const start = { lat: 6.13, lng: 1.21 };
+    const far = makeDelivery("far", "Yao", 6.22, 1.21);
+    const mid = makeDelivery("mid", "Ama", 6.16, 1.21);
+    const near = makeDelivery("near", "Koffi", 6.135, 1.21);
+    const cancelled = makeDelivery("can", "Annule", 6.131, 1.21, "cancelled");
+
+    const result = calculateNearestNeighborRoute(start, [far, mid, near, cancelled]);
+    expect(result.deliveries.map((d) => d.id)).toEqual(["near", "mid", "far", "can"]);
+    expect(result.deliveries[3].distanceFromPrevMeters).toBeNull();
+  });
+
+  it("recalcule les arrêts restants après une livraison validée", () => {
+    const deliveries: Delivery[] = [
+      { ...makeDelivery("a", "A", 6.135, 1.21, "delivered"), deliveredAt: 1000 },
+      makeDelivery("b", "B", 6.20, 1.21, "pending"),
+      makeDelivery("c", "C", 6.14, 1.21, "pending"),
+    ];
+    // Position actuelle proche de C
+    const recalc = calculateNearestNeighborRoute({ lat: 6.139, lng: 1.21 }, deliveries);
+    expect(recalc.deliveries.map((d) => d.id)).toEqual(["a", "c", "b"]);
+  });
+});
+
+describe("Sécurité de la fonction serverless /api/resolve-link", () => {
+  it("refuse tout domaine hors liste blanche (anti-SSRF)", async () => {
+    expect(isAllowedInputShortUrl("https://evil.example.com/maps")).toBeNull();
+    expect(isAllowedInputShortUrl("http://127.0.0.1/admin")).toBeNull();
+    expect(isAllowedInputShortUrl("https://maps.app.goo.gl/abc123")).not.toBeNull();
+    expect(isAllowedRedirectTarget("https://169.254.169.254/latest/meta-data")).toBeNull();
+
+    const blocked = await resolveGoogleMapsShortLink("https://evil.example.com/test");
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.ok).toBe(false);
+
+    const { onRequestPost } = await import("../functions/api/resolve-link");
+    const req = new Request("https://planif-way.pages.dev/api/resolve-link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "cf-connecting-ip": "198.51.100.1" },
+      body: JSON.stringify({ url: "https://evil.example.com/test" }),
+    });
+    const res = await onRequestPost({ request: req, env: {} });
+    expect(res.status).toBe(403);
+  });
+
+  it("résout une redirection autorisée vers Google Maps et renvoie lat/lng", async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: "https://www.google.com/maps/place/Tokoin/@6.1402,1.2201,17z",
+        },
+      });
+
+    const result = await resolveGoogleMapsShortLink("https://maps.app.goo.gl/test123", mockFetch);
+    expect(result.status).toBe(200);
+    expect(result.body.ok).toBe(true);
+    expect(result.body.lat).toBeCloseTo(6.1402, 4);
+    expect(result.body.lng).toBeCloseTo(1.2201, 4);
+  });
+
+  it("bloque une redirection vers un domaine externe non autorisé", async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: "https://attacker.local/steal",
+        },
+      });
+
+    const result = await resolveGoogleMapsShortLink("https://maps.app.goo.gl/test123", mockFetch);
+    expect(result.status).toBe(403);
+    expect(result.body.ok).toBe(false);
+  });
+});

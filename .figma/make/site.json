@@ -1,0 +1,10 @@
+{
+  "description": "Organisez les livraisons de proximité à Lomé : collez des positions WhatsApp pour calculer un itinéraire optimisé, suivre les arrêts et totaliser les encaissements hors ligne.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

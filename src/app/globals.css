@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    min-width: 320px;
+    font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    background: #dce3ea;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  :where(a, button, input, select, textarea, summary, [role="button"], [role="tab"]):focus-visible {
+    outline: 3px solid #4c8ccc;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+.app-shell {
+  isolation: isolate;
+}
+
+.app-shell main {
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.app-shell main::-webkit-scrollbar {
+  display: none;
+}
+
+.map-grid {
+  background-image:
+    linear-gradient(28deg, transparent 45%, rgba(255, 255, 255, 0.9) 46%, rgba(255, 255, 255, 0.9) 50%, transparent 51%),
+    linear-gradient(105deg, transparent 48%, rgba(255, 255, 255, 0.75) 49%, rgba(255, 255, 255, 0.75) 53%, transparent 54%);
+  background-size: 90px 80px, 120px 95px;
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet {
+  animation: sheet-up 220ms ease-out;
+}
+
+/* Dark theme overrides keep high-contrast night readability while preserving semantic colors. */
+.app-shell[data-theme="dark"] {
+  color: #f1f5f9;
+  background: #0b1220 !important;
+  color-scheme: dark;
+}
+
+.app-shell[data-theme="dark"] main,
+.app-shell[data-theme="dark"] header {
+  background-color: #0b1220;
+}
+
+.app-shell[data-theme="dark"] [class~="bg-white"] {
+  background-color: #151f2f !important;
+}
+
+.app-shell[data-theme="dark"] [class~="bg-[#F8FAFC]"],
+.app-shell[data-theme="dark"] [class~="bg-[#F6F8FB]"],
+.app-shell[data-theme="dark"] [class~="bg-[#F2F4F7]"] {
+  background-color: #0f1928 !important;
+}
+
+.app-shell[data-theme="dark"] [class~="bg-[#E7EEF7]"],
+.app-shell[data-theme="dark"] [class~="bg-[#EEF3F8]"] {
+  background-color: #1c2b40 !important;
+}
+
+.app-shell[data-theme="dark"] [class*="border-[#E"],
+.app-shell[data-theme="dark"] [class*="border-[#D"],
+.app-shell[data-theme="dark"] [class*="border-[#C"] {
+  border-color: #2a384b !important;
+}
+
+.app-shell[data-theme="dark"] [class~="text-[#172333]"],
+.app-shell[data-theme="dark"] [class~="text-[#344255]"],
+.app-shell[data-theme="dark"] [class~="text-[#102D52]"] {
+  color: #f1f5f9 !important;
+}
+
+.app-shell[data-theme="dark"] [class~="text-[#526173]"],
+.app-shell[data-theme="dark"] [class~="text-[#5F6D7E]"],
+.app-shell[data-theme="dark"] [class~="text-[#627184]"],
+.app-shell[data-theme="dark"] [class~="text-[#637285]"],
+.app-shell[data-theme="dark"] [class~="text-[#657386]"],
+.app-shell[data-theme="dark"] [class~="text-[#667486]"],
+.app-shell[data-theme="dark"] [class~="text-[#677587]"],
+.app-shell[data-theme="dark"] [class~="text-[#687689]"],
+.app-shell[data-theme="dark"] [class~="text-[#697789]"],
+.app-shell[data-theme="dark"] [class~="text-[#6B7888]"],
+.app-shell[data-theme="dark"] [class~="text-[#6C7989]"] {
+  color: #aebdce !important;
+}
+
+.app-shell[data-theme="dark"] textarea,
+.app-shell[data-theme="dark"] input {
+  color: #f8fafc;
+  background-color: #111c2c;
+}
+
+.app-shell[data-theme="dark"] nav {
+  background-color: #111b2a !important;
+  border-color: #2a384b !important;
+}

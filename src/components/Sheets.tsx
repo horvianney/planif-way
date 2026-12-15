@@ -1,0 +1,478 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Button, Icon } from "@/components/ui";
+import type { Delivery, NavApp } from "@/types/planif";
+
+export type SheetKind =
+  | "navigation"
+  | "confirm"
+  | "actions"
+  | "unavailable"
+  | "cancel"
+  | "export"
+  | "custom-start"
+  | "edit-delivery"
+  | "nav-setting"
+  | null;
+
+interface SheetsProps {
+  sheet: SheetKind;
+  close: () => void;
+  openSheet: (next: SheetKind) => void;
+  activeDelivery: Delivery | null;
+  editingDelivery: Delivery | null;
+  preferredNavApp: NavApp;
+  alwaysUseNavApp: boolean;
+  onSelectNavApp: (app: NavApp, alwaysUse: boolean, launchNow: boolean) => void;
+  onConfirmDelivery: (amount: number) => void;
+  onDeferDelivery: () => void;
+  onCancelDelivery: () => void;
+  onSaveDeliveryEdit: (id: string, patch: { name: string; phone: string; amount: number }) => void;
+  onExportCsv: () => void;
+  onExportText: () => void;
+  onSubmitCustomStart: (rawInput: string) => Promise<string | null>;
+}
+
+export function Sheets({
+  sheet,
+  close,
+  openSheet,
+  activeDelivery,
+  editingDelivery,
+  preferredNavApp,
+  alwaysUseNavApp,
+  onSelectNavApp,
+  onConfirmDelivery,
+  onDeferDelivery,
+  onCancelDelivery,
+  onSaveDeliveryEdit,
+  onExportCsv,
+  onExportText,
+  onSubmitCustomStart,
+}: SheetsProps) {
+  const [navChoice, setNavChoice] = useState<NavApp>(preferredNavApp);
+  const [alwaysCheck, setAlwaysCheck] = useState(alwaysUseNavApp);
+  const [confirmAmount, setConfirmAmount] = useState("0");
+
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editAmount, setEditAmount] = useState("0");
+
+  const [customStartInput, setCustomStartInput] = useState("");
+  const [customStartError, setCustomStartError] = useState<string | null>(null);
+  const [customStartBusy, setCustomStartBusy] = useState(false);
+
+  useEffect(() => {
+    setNavChoice(preferredNavApp);
+    setAlwaysCheck(alwaysUseNavApp);
+  }, [preferredNavApp, alwaysUseNavApp, sheet]);
+
+  useEffect(() => {
+    if (sheet === "confirm" && activeDelivery) {
+      setConfirmAmount(String(activeDelivery.amount || 0));
+    }
+    if (sheet === "edit-delivery" && editingDelivery) {
+      setEditName(editingDelivery.name || "");
+      setEditPhone(editingDelivery.phone || "");
+      setEditAmount(String(editingDelivery.amount || 0));
+    }
+    if (sheet === "custom-start") {
+      setCustomStartError(null);
+    }
+  }, [sheet, activeDelivery, editingDelivery]);
+
+  if (!sheet) return null;
+
+  const parseAmount = (val: string): number => {
+    const cleaned = val.replace(/\s+/g, "").replace(/[^\d]/g, "");
+    const num = Number.parseInt(cleaned || "0", 10);
+    return Number.isFinite(num) ? Math.max(0, num) : 0;
+  };
+
+  return (
+    <div
+      className="absolute inset-0 z-50 flex items-end bg-[#0D1B2A]/45"
+      onClick={close}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-h-[88dvh] overflow-y-auto animate-sheet rounded-t-[28px] bg-white px-5 pb-7 pt-3 shadow-2xl"
+      >
+        <div className="mx-auto mb-5 h-1.5 w-12 rounded-full bg-[#D4DAE2]" />
+
+        {(sheet === "navigation" || sheet === "nav-setting") && (
+          <>
+            <h2 className="text-2xl font-black">
+              {sheet === "nav-setting" ? "Application par défaut" : "Ouvrir avec"}
+            </h2>
+            <p className="mt-1 text-[#687689]">
+              Choisissez votre application de navigation.
+            </p>
+            <div className="mt-5 space-y-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setNavChoice("google-maps");
+                  onSelectNavApp("google-maps", alwaysCheck, sheet === "navigation");
+                }}
+                className={`flex h-16 w-full items-center gap-4 rounded-2xl px-4 text-left ${
+                  navChoice === "google-maps"
+                    ? "border-2 border-[#2D68AC] bg-[#F2F7FC]"
+                    : "border border-[#DDE3EA]"
+                }`}
+              >
+                <div className="grid size-10 place-items-center rounded-xl bg-[#4285F4] text-white">
+                  <Icon name="map" />
+                </div>
+                <b className="flex-1">Google Maps</b>
+                <span
+                  className={
+                    navChoice === "google-maps"
+                      ? "grid size-5 place-items-center rounded-full border-[5px] border-[#123C74]"
+                      : "size-5 rounded-full border-2 border-[#9AA5B1]"
+                  }
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setNavChoice("waze");
+                  onSelectNavApp("waze", alwaysCheck, sheet === "navigation");
+                }}
+                className={`flex h-16 w-full items-center gap-4 rounded-2xl px-4 text-left ${
+                  navChoice === "waze"
+                    ? "border-2 border-[#2D68AC] bg-[#F2F7FC]"
+                    : "border border-[#DDE3EA]"
+                }`}
+              >
+                <div className="grid size-10 place-items-center rounded-xl bg-[#45C7F4] text-white">
+                  <Icon name="navigate" />
+                </div>
+                <b className="flex-1">Waze</b>
+                <span
+                  className={
+                    navChoice === "waze"
+                      ? "grid size-5 place-items-center rounded-full border-[5px] border-[#123C74]"
+                      : "size-5 rounded-full border-2 border-[#9AA5B1]"
+                  }
+                />
+              </button>
+            </div>
+            <label className="mt-5 flex items-center gap-3 font-semibold">
+              <input
+                type="checkbox"
+                checked={alwaysCheck}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setAlwaysCheck(checked);
+                  onSelectNavApp(navChoice, checked, false);
+                }}
+                className="size-5 accent-[#123C74]"
+              />
+              Toujours utiliser ce choix
+            </label>
+          </>
+        )}
+
+        {sheet === "confirm" && activeDelivery && (
+          <>
+            <div className="flex items-center gap-3">
+              <div className="grid size-12 place-items-center rounded-full bg-[#DEF4E7] text-[#178653]">
+                <Icon name="check" />
+              </div>
+              <div>
+                <h2 className="text-2xl font-black">Confirmer la livraison</h2>
+                <p className="text-sm text-[#687689]">Montant réellement encaissé</p>
+              </div>
+            </div>
+            <label htmlFor="confirm-amount" className="mt-6 block font-bold">
+              Montant encaissé
+            </label>
+            <div className="mt-2 flex h-16 items-center rounded-2xl border-2 border-[#B9C7D6] px-4">
+              <input
+                id="confirm-amount"
+                inputMode="numeric"
+                className="min-w-0 flex-1 bg-transparent text-xl font-extrabold outline-none"
+                value={confirmAmount}
+                onChange={(e) => setConfirmAmount(e.target.value)}
+              />
+              <span className="font-bold text-[#637285]">FCFA</span>
+            </div>
+            <Button
+              onClick={() => onConfirmDelivery(parseAmount(confirmAmount))}
+              className="mt-5 w-full !bg-[#178653]"
+              icon="check"
+            >
+              Confirmer
+            </Button>
+            <button
+              type="button"
+              onClick={close}
+              className="mt-2 h-12 w-full font-bold text-[#637285]"
+            >
+              Retour
+            </button>
+          </>
+        )}
+
+        {sheet === "actions" && activeDelivery && (
+          <>
+            <h2 className="text-2xl font-black">Actions sur la livraison</h2>
+            <p className="mt-1 text-[#526173]">Choisissez une action pour ce client.</p>
+            <div className="mt-5 overflow-hidden rounded-2xl border border-[#DDE3EA] bg-white">
+              <button
+                type="button"
+                onClick={() => openSheet("edit-delivery")}
+                className="flex min-h-16 w-full items-center gap-3 border-b border-[#E5E9EF] px-4 text-left"
+              >
+                <Icon name="edit" className="text-[#123C74]" />
+                <b className="flex-1">Modifier les infos / montant</b>
+                <Icon name="chevron" />
+              </button>
+              <button
+                type="button"
+                onClick={() => openSheet("unavailable")}
+                className="flex min-h-16 w-full items-center gap-3 border-b border-[#E5E9EF] px-4 text-left"
+              >
+                <Icon name="clock" className="text-[#9A5700]" />
+                <div className="flex-1">
+                  <b>Reporter</b>
+                  <p className="text-sm text-[#526173]">Client absent ou injoignable</p>
+                </div>
+                <Icon name="chevron" />
+              </button>
+              <button
+                type="button"
+                onClick={() => openSheet("cancel")}
+                className="flex min-h-16 w-full items-center gap-3 px-4 text-left"
+              >
+                <Icon name="close" className="text-[#A42330]" />
+                <b className="flex-1 text-[#A42330]">Annuler la livraison</b>
+                <Icon name="chevron" />
+              </button>
+            </div>
+            <Button onClick={close} variant="ghost" className="mt-4 w-full">
+              Retour
+            </Button>
+          </>
+        )}
+
+        {sheet === "edit-delivery" && editingDelivery && (
+          <>
+            <h2 className="text-2xl font-black">Détails de la livraison</h2>
+            <p className="mt-1 text-sm text-[#687689]">
+              Tous ces champs sont optionnels.
+            </p>
+            <div className="mt-5 space-y-4">
+              <div>
+                <label htmlFor="edit-name" className="block text-sm font-bold">
+                  Nom du client ou référence
+                </label>
+                <input
+                  id="edit-name"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Ex : Koffi · Commande #14"
+                  className="mt-1.5 h-13 w-full rounded-2xl border-2 border-[#CBD5E1] px-4 font-semibold outline-none focus:border-[#2D68AC]"
+                />
+              </div>
+              <div>
+                <label htmlFor="edit-phone" className="block text-sm font-bold">
+                  Téléphone (pour Appel / WhatsApp)
+                </label>
+                <input
+                  id="edit-phone"
+                  type="tel"
+                  inputMode="tel"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="Ex : +228 90 12 34 56"
+                  className="mt-1.5 h-13 w-full rounded-2xl border-2 border-[#CBD5E1] px-4 font-semibold outline-none focus:border-[#2D68AC]"
+                />
+              </div>
+              <div>
+                <label htmlFor="edit-amount" className="block text-sm font-bold">
+                  Montant à encaisser (FCFA)
+                </label>
+                <div className="mt-1.5 flex h-13 items-center rounded-2xl border-2 border-[#CBD5E1] px-4 focus-within:border-[#2D68AC]">
+                  <input
+                    id="edit-amount"
+                    inputMode="numeric"
+                    value={editAmount}
+                    onChange={(e) => setEditAmount(e.target.value)}
+                    className="min-w-0 flex-1 bg-transparent text-lg font-extrabold outline-none"
+                  />
+                  <span className="font-bold text-[#637285]">FCFA</span>
+                </div>
+              </div>
+            </div>
+            <Button
+              onClick={() =>
+                onSaveDeliveryEdit(editingDelivery.id, {
+                  name: editName.trim(),
+                  phone: editPhone.trim(),
+                  amount: parseAmount(editAmount),
+                })
+              }
+              icon="check"
+              className="mt-6 w-full"
+            >
+              Enregistrer
+            </Button>
+            <button
+              type="button"
+              onClick={close}
+              className="mt-2 h-12 w-full font-bold text-[#637285]"
+            >
+              Annuler
+            </button>
+          </>
+        )}
+
+        {sheet === "unavailable" && (
+          <>
+            <div className="grid size-12 place-items-center rounded-full bg-[#FFF0D8] text-[#9A5700]">
+              <Icon name="call" />
+            </div>
+            <h2 className="mt-4 text-2xl font-black">Client absent</h2>
+            <p className="mt-2 leading-relaxed text-[#526173]">
+              Que souhaitez-vous faire de cette livraison ?
+            </p>
+            <Button
+              onClick={onDeferDelivery}
+              className="mt-6 w-full !bg-[#D97706]"
+              icon="clock"
+            >
+              Reporter en fin de tournée
+            </Button>
+            <Button
+              onClick={() => openSheet("cancel")}
+              variant="danger"
+              className="mt-3 w-full"
+            >
+              Annuler la livraison
+            </Button>
+            <Button onClick={close} variant="ghost" className="mt-3 w-full">
+              Retour au client
+            </Button>
+          </>
+        )}
+
+        {sheet === "cancel" && (
+          <>
+            <div className="grid size-12 place-items-center rounded-full bg-[#FBE4E6] text-[#C92F3C]">
+              <Icon name="warning" />
+            </div>
+            <h2 className="mt-4 text-2xl font-black">Annuler cette livraison ?</h2>
+            <p className="mt-2 leading-relaxed text-[#687689]">
+              Elle sortira du calcul mais restera dans l’historique avec le statut
+              « Annulée ».
+            </p>
+            <Button onClick={onCancelDelivery} variant="danger" className="mt-6 w-full">
+              Oui, annuler la livraison
+            </Button>
+            <Button onClick={close} variant="ghost" className="mt-3 w-full">
+              Garder la livraison
+            </Button>
+          </>
+        )}
+
+        {sheet === "export" && (
+          <>
+            <h2 className="text-2xl font-black">Exporter la tournée</h2>
+            <p className="mt-1 text-[#687689]">Choisissez le format à partager.</p>
+            <div className="mt-5 space-y-3">
+              <button
+                type="button"
+                onClick={() => {
+                  onExportCsv();
+                  close();
+                }}
+                className="flex h-[72px] w-full items-center gap-4 rounded-2xl border border-[#DDE3EA] px-4 text-left"
+              >
+                <div className="grid size-11 place-items-center rounded-xl bg-[#E7EEF7] text-[#123C74]">
+                  <Icon name="download" />
+                </div>
+                <div>
+                  <b>Fichier CSV</b>
+                  <p className="text-sm text-[#687689]">Pour Excel ou Google Sheets</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onExportText();
+                  close();
+                }}
+                className="flex h-[72px] w-full items-center gap-4 rounded-2xl border border-[#DDE3EA] px-4 text-left"
+              >
+                <div className="grid size-11 place-items-center rounded-xl bg-[#DEF4E7] text-[#178653]">
+                  <Icon name="share" />
+                </div>
+                <div>
+                  <b>Résumé texte</b>
+                  <p className="text-sm text-[#687689]">Pour WhatsApp ou SMS</p>
+                </div>
+              </button>
+            </div>
+          </>
+        )}
+
+        {sheet === "custom-start" && (
+          <>
+            <h2 className="text-2xl font-black">Position de départ</h2>
+            <p className="mt-1 text-sm text-[#687689]">
+              Collez un lien Google Maps ou des coordonnées (ex : 6.1375, 1.2123).
+            </p>
+            <div className="mt-4 flex items-center gap-2 rounded-2xl border-2 border-[#CBD5E1] px-3 py-2 focus-within:border-[#2D68AC]">
+              <input
+                value={customStartInput}
+                onChange={(e) => setCustomStartInput(e.target.value)}
+                placeholder="https://maps.google.com/?q=6.13,1.21"
+                className="h-11 min-w-0 flex-1 bg-transparent text-[15px] outline-none"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const txt = await navigator.clipboard.readText();
+                    if (txt) setCustomStartInput(txt);
+                  } catch {
+                    // Presse-papiers non autorisé
+                  }
+                }}
+                className="flex h-10 shrink-0 items-center gap-1 rounded-xl bg-[#E7EEF7] px-3 text-sm font-bold text-[#123C74]"
+              >
+                <Icon name="copy" size={16} />
+                Coller
+              </button>
+            </div>
+            {customStartError && (
+              <p className="mt-2 text-sm font-semibold text-[#B42431]">{customStartError}</p>
+            )}
+            <Button
+              disabled={customStartBusy || !customStartInput.trim()}
+              onClick={async () => {
+                setCustomStartBusy(true);
+                setCustomStartError(null);
+                const err = await onSubmitCustomStart(customStartInput);
+                setCustomStartBusy(false);
+                if (err) setCustomStartError(err);
+                else {
+                  setCustomStartInput("");
+                  close();
+                }
+              }}
+              className="mt-5 w-full"
+              icon="check"
+            >
+              {customStartBusy ? "Vérification…" : "Valider ce départ"}
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
