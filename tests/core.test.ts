@@ -168,21 +168,28 @@ describe("Sécurité de la fonction serverless /api/resolve-link", () => {
     expect(result.body.lng).toBeCloseTo(1.2201, 4);
   });
 
-  it("gère consent.google.com?continue=... et extrait og:image staticmap même avec des % invalides", async () => {
+  it("gère consent.google.com?continue=... et extrait les vraies coordonnées via /maps/preview/place sans retourner l'IP serveur", async () => {
     let call = 0;
-    const mockFetch: typeof fetch = async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const target = typeof input === "string" ? input : input.toString();
       call += 1;
       if (call === 1) {
         return new Response(null, {
           status: 302,
           headers: {
             location:
-              "https://consent.google.com/m?continue=https%3A%2F%2Fwww.google.com%2Fmaps%2Fplace%2FLome",
+              "https://consent.google.com/m?continue=https%3A%2F%2Fwww.google.com%2Fmaps%2Fplace%2FLome%2Fdata%3D%214m2%213m1%211s0x1023e1%3A0xabc",
           },
         });
       }
+      if (target.includes("/maps/preview/place")) {
+        return new Response(
+          `)]}'\n[null,null,null,null,[[63464,-9.1411,38.9954]],null,[null,null,null,null,null,null,null,null,null,[null,null,6.1375,1.2123],null,"Pharmacie de Bè"]]`,
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       return new Response(
-        `<html><head><meta property="og:image" content="https://maps.google.com/maps/api/staticmap?center=6.22592%2C1.1665408&amp;zoom=15"></head><body>100% ok %invalid</body></html>`,
+        `<html><head><meta property="og:image" content="https://maps.google.com/maps/api/staticmap?center=38.9954%2C-9.1411&amp;zoom=13"><script>window.t='/maps/preview/place?authuser=0&amp;q=Lome&amp;pb=1';</script></head><body>100% %invalid</body></html>`,
         { status: 200, headers: { "content-type": "text/html" } },
       );
     };
@@ -190,8 +197,21 @@ describe("Sécurité de la fonction serverless /api/resolve-link", () => {
     const result = await resolveGoogleMapsShortLink("https://maps.app.goo.gl/eu-consent", mockFetch);
     expect(result.status).toBe(200);
     expect(result.body.ok).toBe(true);
-    expect(result.body.lat).toBeCloseTo(6.22592, 4);
-    expect(result.body.lng).toBeCloseTo(1.1665408, 4);
+    expect(result.body.lat).toBeCloseTo(6.1375, 4);
+    expect(result.body.lng).toBeCloseTo(1.2123, 4);
+    expect(result.body.label).toBe("Pharmacie de Bè");
+  });
+
+  it("refuse de retourner la géolocalisation IP du serveur (ex: Portugal) si aucune coordonnée de lieu n'existe", async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(
+        `<html><head><meta property="og:image" content="https://maps.google.com/maps/api/staticmap?center=38.9954%2C-9.1411&amp;zoom=13"></head></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+
+    const result = await resolveGoogleMapsShortLink("https://www.google.com/maps/place/Lome", mockFetch);
+    expect(result.status).toBe(422);
+    expect(result.body.ok).toBe(false);
   });
 
   it("bloque une redirection vers un domaine externe non autorisé", async () => {

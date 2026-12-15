@@ -2,6 +2,7 @@ export interface ResolveShortLinkResponse {
   ok: boolean;
   lat?: number;
   lng?: number;
+  label?: string;
   resolvedUrl?: string;
   error?: string;
 }

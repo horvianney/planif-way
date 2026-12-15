@@ -21,6 +21,10 @@ const MAX_REDIRECTS = 6;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 40;
 
+const CHROME_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
+const SOCS_COOKIE = "SOCS=CAESHAgBEhJnd3NfMjAyNDA1MTUtMF9SQzEaAmZyIAEaBgiA_-iyBg";
+
 const ipBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(ip: string): boolean {
@@ -101,8 +105,10 @@ function safeDecodeSegment(value: string): string {
   }
 }
 
+/**
+ * Extrait uniquement des coordonnées explicites d'une URL Google Maps (jamais le viewport IP du serveur).
+ */
 export function extractCoordsFromTextOrUrl(input: string): { lat: number; lng: number } | null {
-  // 1. Extraction directe URL (très fiable)
   const urlPatterns = [
     /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
     /[?&](?:q|query|ll|destination|center|sll)=(?:loc(?:%3A|:))?(-?\d+(?:\.\d+)?)(?:%2C|,|\s|;|\+)+(-?\d+(?:\.\d+)?)/i,
@@ -124,30 +130,52 @@ export function extractCoordsFromTextOrUrl(input: string): { lat: number; lng: n
     }
   }
 
-  // 2. Balise Google Maps staticmap dans le HTML (og:image / itemprop="image")
-  const staticMapMatch = input.match(
-    /staticmap\?[^"'<>\s]*?center=(-?\d+(?:\.\d+)?)(?:%2C|,)(-?\d+(?:\.\d+)?)/i,
-  );
-  if (staticMapMatch) {
-    const lat = Number.parseFloat(staticMapMatch[1]);
-    const lng = Number.parseFloat(staticMapMatch[2]);
-    if (validCoords(lat, lng)) {
-      return { lat, lng };
-    }
-  }
+  return null;
+}
 
-  // 3. Fallback APP_INITIALIZATION_STATE=[[[zoom, lng, lat]
-  const appStateMatch = input.match(
-    /APP_INITIALIZATION_STATE=\[\[\[[^,\]]+,(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\]/,
-  );
-  if (appStateMatch) {
-    const lng = Number.parseFloat(appStateMatch[1]);
-    const lat = Number.parseFloat(appStateMatch[2]);
-    if (validCoords(lat, lng)) {
-      return { lat, lng };
-    }
+function extractCanonicalOrMetaUrlCoords(html: string): { lat: number; lng: number } | null {
+  const metaMatches = [
+    html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1],
+    html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)?.[1],
+  ];
+  for (const candidate of metaMatches) {
+    if (!candidate) continue;
+    const coords = extractCoordsFromTextOrUrl(candidate.replace(/&amp;/g, "&"));
+    if (coords) return coords;
   }
+  return null;
+}
 
+function extractPreviewPlacePath(html: string): string | null {
+  const match = html.match(/(\/maps\/preview\/place\?[^"'\s<>]+)/);
+  if (!match) return null;
+  return match[1]
+    .replace(/&amp;/g, "&")
+    .replace(/\\u0026/g, "&")
+    .replace(/\\u003d/g, "=");
+}
+
+export function extractPlaceFromPreviewJson(
+  rawText: string,
+): { lat: number; lng: number; label?: string } | null {
+  try {
+    const cleaned = rawText.replace(/^\)\]\}'\s*/, "");
+    const data = JSON.parse(cleaned) as unknown[];
+    const placeBlock = Array.isArray(data?.[6]) ? (data[6] as unknown[]) : null;
+    if (!placeBlock) return null;
+
+    const coordTuple = Array.isArray(placeBlock[9]) ? (placeBlock[9] as unknown[]) : null;
+    if (coordTuple && typeof coordTuple[2] === "number" && typeof coordTuple[3] === "number") {
+      const lat = coordTuple[2];
+      const lng = coordTuple[3];
+      if (validCoords(lat, lng)) {
+        const label = typeof placeBlock[11] === "string" ? placeBlock[11] : undefined;
+        return { lat, lng, label };
+      }
+    }
+  } catch {
+    // JSON inattendu
+  }
   return null;
 }
 
@@ -182,10 +210,10 @@ export async function resolveGoogleMapsShortLink(
       method: "GET",
       redirect: "manual",
       headers: {
-        "User-Agent": "curl/8.7.1",
+        "User-Agent": CHROME_UA,
         Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
         "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
-        Cookie: "SOCS=CAESHAgBEhJnd3NfMjAyNDA1MTUtMF9SQzEaAmZyIAEaBgiA_-iyBg",
+        Cookie: SOCS_COOKIE,
       },
     });
 
@@ -255,22 +283,61 @@ export async function resolveGoogleMapsShortLink(
     const contentType = res.headers.get("content-type") ?? "";
     if (contentType.includes("text/html")) {
       const html = (await res.text()).slice(0, 260_000);
-      const coordsFromBody = extractCoordsFromTextOrUrl(html);
-      if (coordsFromBody) {
+
+      // 1. Vérifier canonical / og:url (coordonnées exactes si présentes)
+      const metaCoords = extractCanonicalOrMetaUrlCoords(html);
+      if (metaCoords) {
         return {
           status: 200,
           body: {
             ok: true,
-            lat: coordsFromBody.lat,
-            lng: coordsFromBody.lng,
+            lat: metaCoords.lat,
+            lng: metaCoords.lng,
             resolvedUrl: currentUrl.toString(),
           },
         };
       }
+
+      // 2. Interroger /maps/preview/place pour obtenir les coordonnées exactes du lieu (json[6][9])
+      const previewPath = extractPreviewPlacePath(html);
+      if (previewPath) {
+        const previewUrl = isAllowedRedirectTarget(
+          new URL(previewPath, currentUrl).toString(),
+        );
+        if (previewUrl) {
+          const previewRes = await fetcher(previewUrl.toString(), {
+            method: "GET",
+            redirect: "manual",
+            headers: {
+              "User-Agent": CHROME_UA,
+              Accept: "application/json, text/plain, */*",
+              "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+              Cookie: SOCS_COOKIE,
+            },
+          });
+          if (previewRes.ok) {
+            const previewText = await previewRes.text();
+            const place = extractPlaceFromPreviewJson(previewText);
+            if (place) {
+              return {
+                status: 200,
+                body: {
+                  ok: true,
+                  lat: place.lat,
+                  lng: place.lng,
+                  ...(place.label ? { label: place.label } : {}),
+                  resolvedUrl: currentUrl.toString(),
+                },
+              };
+            }
+          }
+        }
+      }
+
       if (/consent\.google\./i.test(html) || /Before you continue/i.test(html)) {
         lastReason = "CONSENT_WALL";
       } else {
-        lastReason = `HTML_NO_COORDS_${html.length}`;
+        lastReason = "NO_PLACE_COORDS";
       }
     } else {
       lastReason = `NON_HTML_${res.status}`;
@@ -284,7 +351,7 @@ export async function resolveGoogleMapsShortLink(
     body: {
       ok: false,
       code: lastReason,
-      error: "Impossible d’extraire des coordonnées depuis ce lien Google Maps.",
+      error: "Ce lien Google Maps ne contient pas de coordonnées GPS exactes.",
     },
   };
 }

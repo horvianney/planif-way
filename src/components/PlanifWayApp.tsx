@@ -72,6 +72,7 @@ interface AnalysisEntry {
   resolving?: boolean;
   resolvedLat?: number | null;
   resolvedLng?: number | null;
+  resolvedLabel?: string;
   resolvedUrl?: string;
   resolveError?: string;
 }
@@ -726,6 +727,7 @@ export default function PlanifWayApp() {
               resolving: false,
               resolvedLat: res.lat,
               resolvedLng: res.lng,
+              resolvedLabel: res.label,
               resolvedUrl: res.resolvedUrl || entry.parsed.normalizedUrl,
             };
           }
@@ -757,6 +759,7 @@ export default function PlanifWayApp() {
                 resolving: false,
                 resolvedLat: res.lat,
                 resolvedLng: res.lng,
+                resolvedLabel: res.label,
                 resolvedUrl: res.resolvedUrl || e.parsed.normalizedUrl,
               }
             : {
@@ -811,7 +814,7 @@ export default function PlanifWayApp() {
         rawInput: e.raw,
         resolvedUrl: e.resolvedUrl,
         resolutionStatus: hasCoords ? "resolved" : "pending_network",
-        name: "",
+        name: e.resolvedLabel ?? "",
         phone: "",
         amount: 0,
         status: "pending",
@@ -1606,7 +1609,7 @@ export default function PlanifWayApp() {
                       : "Lien non reconnu";
 
                 const subtitle = isResolved
-                  ? formatCoordsLabel(entry.resolvedLat!, entry.resolvedLng!)
+                  ? `${entry.resolvedLabel ? `${entry.resolvedLabel} · ` : ""}${formatCoordsLabel(entry.resolvedLat!, entry.resolvedLng!)}`
                   : isShortWait
                     ? entry.resolveError || entry.raw
                     : entry.parsed.error || entry.raw;
@@ -1689,12 +1692,17 @@ export default function PlanifWayApp() {
 
           <div className="p-5">
             <Button
-              disabled={usableEntries.length === 0}
+              disabled={
+                usableEntries.length === 0 || analysisEntries.some((e) => e.resolving)
+              }
               onClick={commitAnalysisToDraft}
               className="w-full"
             >
-              Continuer avec {usableEntries.length}{" "}
-              {usableEntries.length > 1 ? "positions" : "position"}
+              {analysisEntries.some((e) => e.resolving)
+                ? "Résolution des liens…"
+                : `Continuer avec ${usableEntries.length} ${
+                    usableEntries.length > 1 ? "positions" : "position"
+                  }`}
             </Button>
           </div>
         </main>
