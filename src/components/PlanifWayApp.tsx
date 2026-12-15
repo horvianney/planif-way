@@ -132,6 +132,8 @@ export default function PlanifWayApp() {
   } | null>(null);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [updatingPwa, setUpdatingPwa] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -195,9 +197,25 @@ export default function PlanifWayApp() {
     }
 
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => {
-        // Ignorer si l'enregistrement SW échoue en dev non-HTTPS
-      });
+      navigator.serviceWorker
+        .register("/sw.js")
+        .then((reg) => {
+          if (reg.waiting) {
+            setUpdateAvailable(true);
+          }
+          reg.addEventListener("updatefound", () => {
+            const incoming = reg.installing;
+            if (!incoming) return;
+            incoming.addEventListener("statechange", () => {
+              if (incoming.state === "installed" && navigator.serviceWorker.controller) {
+                setUpdateAvailable(true);
+              }
+            });
+          });
+        })
+        .catch(() => {
+          // Ignorer si l'enregistrement SW échoue en dev non-HTTPS
+        });
     }
 
     const onOnline = () => setBrowserOnline(true);
@@ -507,6 +525,34 @@ export default function PlanifWayApp() {
     setSheet(null);
     setScreen(next);
   };
+
+  const handleUpdatePwa = useCallback(async () => {
+    if (isOffline) {
+      showNotice("Connexion requise pour mettre à jour.");
+      return;
+    }
+    setUpdatingPwa(true);
+    try {
+      const probe = await fetch("/manifest.webmanifest", { cache: "no-store" });
+      if (!probe.ok) throw new Error("offline");
+
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        await reg?.update();
+        if (reg?.waiting) {
+          reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        }
+      }
+      if ("caches" in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+      window.location.reload();
+    } catch {
+      setUpdatingPwa(false);
+      showNotice("Impossible de vérifier la mise à jour hors ligne.");
+    }
+  }, [isOffline, showNotice]);
 
   const triggerPullRefresh = useCallback(async () => {
     setIsRefreshing(true);
@@ -2222,7 +2268,7 @@ export default function PlanifWayApp() {
               <Brand />
               <div>
                 <b className="block">Planif Way</b>
-                <span className="text-sm text-[#687689]">Version 1.0 · Prête hors ligne</span>
+                <span className="text-sm text-[#687689]">Version 1.1 · Prête hors ligne</span>
               </div>
             </div>
 
@@ -2291,6 +2337,30 @@ export default function PlanifWayApp() {
               Assistance
             </p>
             <div className="overflow-hidden rounded-2xl border border-[#E0E6ED] bg-white">
+              <button
+                type="button"
+                disabled={updatingPwa}
+                onClick={() => void handleUpdatePwa()}
+                className="flex min-h-16 w-full items-center gap-3 border-b border-[#E6EAF0] px-4 text-left disabled:opacity-60"
+              >
+                <Icon name="download" className="text-[#123C74]" />
+                <div className="flex-1">
+                  <span className="block font-bold">
+                    {updatingPwa ? "Mise à jour en cours…" : "Mettre à jour la PWA"}
+                  </span>
+                  <span className="text-xs text-[#687689]">
+                    {updateAvailable
+                      ? "Nouvelle version disponible"
+                      : "Forcer la dernière version (Android / iOS)"}
+                  </span>
+                </div>
+                {updateAvailable && (
+                  <span className="rounded-full bg-[#DEF4E7] px-2.5 py-1 text-[11px] font-extrabold text-[#157543]">
+                    NOUVEAU
+                  </span>
+                )}
+                <Icon name="chevron" size={18} />
+              </button>
               <button
                 type="button"
                 onClick={() => go("help")}
@@ -2496,6 +2566,20 @@ export default function PlanifWayApp() {
         >
           {content}
         </div>
+
+        {updateAvailable && screen === "home" && (
+          <div className="absolute inset-x-4 bottom-[94px] z-40 flex items-center justify-between gap-3 rounded-2xl border border-[#B8D7C5] bg-[#EAF8F0] px-4 py-3 text-sm font-bold text-[#157543] shadow-lg">
+            <span>Nouvelle version disponible</span>
+            <button
+              type="button"
+              disabled={updatingPwa}
+              onClick={() => void handleUpdatePwa()}
+              className="rounded-xl bg-[#178653] px-3 py-1.5 text-xs font-extrabold text-white"
+            >
+              {updatingPwa ? "Mise à jour…" : "Mettre à jour"}
+            </button>
+          </div>
+        )}
 
         {bannerNotice && (
           <div className="pointer-events-none absolute inset-x-4 top-4 z-50 flex justify-center">

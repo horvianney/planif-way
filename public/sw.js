@@ -1,4 +1,4 @@
-const CACHE_NAME = "planif-way-v1";
+const CACHE_NAME = "planif-way-v2";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
@@ -29,6 +29,18 @@ self.addEventListener("activate", (event) => {
       )
       .then(() => self.clients.claim()),
   );
+});
+
+self.addEventListener("message", (event) => {
+  const type = event.data && event.data.type;
+  if (type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+  if (type === "CLEAR_CACHES") {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))),
+    );
+  }
 });
 
 self.addEventListener("fetch", (event) => {
