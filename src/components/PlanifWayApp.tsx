@@ -1,7 +1,15 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sheets, type SheetKind } from "@/components/Sheets";
+
+const OsmMap = dynamic(() => import("@/components/OsmMap"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-56 w-full rounded-[24px] border border-[#D4DCE6] bg-[#DDE8DF] map-grid" />
+  ),
+});
 import {
   BottomNav,
   Brand,
@@ -116,6 +124,7 @@ export default function PlanifWayApp() {
   const [analysisEntries, setAnalysisEntries] = useState<AnalysisEntry[]>([]);
   const [editingDeliveryId, setEditingDeliveryId] = useState<string | null>(null);
   const [focusedDeliveryId, setFocusedDeliveryId] = useState<string | null>(null);
+  const [routeMapExpanded, setRouteMapExpanded] = useState(false);
 
   const [deliveryToast, setDeliveryToast] = useState<{
     deliveryId: string;
@@ -1113,17 +1122,19 @@ export default function PlanifWayApp() {
         <main className="flex h-full flex-col">
           <Header title="Point de départ" onBack={() => go("home")} />
           <div className="flex-1 overflow-y-auto px-5 pt-5">
-            <div className="relative h-52 overflow-hidden rounded-[24px] bg-[#DDE8DF] map-grid">
-              <div className="absolute inset-0 bg-gradient-to-br from-transparent to-[#BFD7C4]/70" />
-              <div className="absolute left-[44%] top-[36%] grid size-14 place-items-center rounded-full bg-[#123C74] text-white shadow-xl ring-8 ring-[#123C74]/15">
-                <Icon name="location" />
-              </div>
-              <span className="absolute bottom-3 left-3 rounded-lg bg-white/90 px-3 py-2 text-sm font-bold text-[#172333]">
-                {startPoint
-                  ? startPoint.label || formatCoordsLabel(startPoint.lat, startPoint.lng)
-                  : "En attente de position"}
-              </span>
-            </div>
+            <OsmMap
+              mode="start"
+              startPoint={startPoint}
+              offline={isOffline}
+              className="h-60"
+              onPickStartPoint={(pt) => {
+                setStartPoint(pt);
+                setGpsStatus("granted");
+              }}
+            />
+            <p className="mt-2 text-center text-xs font-medium text-[#657386]">
+              Touchez la carte ou déplacez le marqueur D pour ajuster le départ.
+            </p>
 
             {startPoint ? (
               <div className="mt-5 flex gap-3 rounded-2xl border border-[#CCE0D3] bg-[#F1FAF4] p-4">
@@ -1650,6 +1661,27 @@ export default function PlanifWayApp() {
           </div>
 
           <div className="flex-1 overflow-y-auto px-5 pb-4 pt-4">
+            <div className="mb-3">
+              <div className="relative">
+                <OsmMap
+                  mode="route"
+                  startPoint={activeTour?.startPoint ?? startPoint}
+                  deliveries={deliveries}
+                  featuredDeliveryId={nextActiveDelivery?.id ?? null}
+                  offline={isOffline}
+                  className={routeMapExpanded ? "h-80 transition-all" : "h-48 transition-all"}
+                  onSelectDelivery={(id) => setFocusedDeliveryId(id)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setRouteMapExpanded((v) => !v)}
+                  className="absolute right-3 top-3 z-[500] rounded-xl bg-white/95 px-3 py-1.5 text-xs font-extrabold text-[#123C74] shadow-md"
+                >
+                  {routeMapExpanded ? "Réduire" : "Agrandir"}
+                </button>
+              </div>
+            </div>
+
             <div className="mb-1 flex items-center justify-between">
               <p className="font-extrabold">
                 {stats.deliveredCount}/{stats.activeCount} livrées

@@ -58,6 +58,15 @@
   background-size: 90px 80px, 120px 95px;
 }
 
+.leaflet-container {
+  font-family: inherit;
+  background-color: #dde8df;
+}
+
+.app-shell[data-theme="dark"] .leaflet-tile-pane {
+  filter: brightness(0.86) contrast(1.06);
+}
+
 @keyframes sheet-up {
   from {
     transform: translateY(100%);
