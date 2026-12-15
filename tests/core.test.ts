@@ -45,14 +45,36 @@ describe("Parseur de liens et coordonnées (F2)", () => {
     expect(pbRes.lng).toBeCloseTo(1.1904, 4);
   });
 
-  it("reconnaît les coordonnées brutes et un message WhatsApp contenant un lien", () => {
+  it("reconnaît les coordonnées brutes, DMS, geo:, OpenStreetMap, Apple Maps et un message WhatsApp", () => {
     const raw = parseLocationLine("6.1318, 1.2255");
     expect(raw.kind).toBe("coordinates");
     expect(raw.lat).toBeCloseTo(6.1318, 4);
 
-    const wa = parseLocationLine("Position client Koffi : https://maps.google.com/?q=6.15,1.23");
+    const wa = parseLocationLine("Position client Koffi : https://maps.google.com/?q=6.15,1.23.");
     expect(wa.kind).toBe("coordinates");
     expect(wa.lat).toBeCloseTo(6.15, 2);
+
+    const osm = parseLocationLine("https://www.openstreetmap.org/?mlat=6.1375&mlon=1.2123#map=16/6.1375/1.2123");
+    expect(osm.kind).toBe("coordinates");
+    expect(osm.lat).toBeCloseTo(6.1375, 4);
+
+    const apple = parseLocationLine("https://maps.apple.com/?ll=6.1401,1.2202");
+    expect(apple.kind).toBe("coordinates");
+    expect(apple.lng).toBeCloseTo(1.2202, 4);
+
+    const geo = parseLocationLine("geo:6.131,1.221");
+    expect(geo.kind).toBe("coordinates");
+    expect(geo.lat).toBeCloseTo(6.131, 3);
+
+    const dms = parseLocationLine(`6°08'15.0"N 1°12'44.3"E`);
+    expect(dms.kind).toBe("coordinates");
+    expect(dms.lat).toBeCloseTo(6.1375, 3);
+  });
+
+  it("met un lien Google Maps sans coordonnées explicites en file de résolution", () => {
+    const placeOnly = parseLocationLine("https://www.google.com/maps/place/Lom%C3%A9");
+    expect(placeOnly.kind).toBe("short_link");
+    expect(placeOnly.normalizedUrl).toBe("https://www.google.com/maps/place/Lom%C3%A9");
   });
 
   it("met en attente un lien court maps.app.goo.gl et rejette un lien non reconnu", () => {
@@ -144,6 +166,32 @@ describe("Sécurité de la fonction serverless /api/resolve-link", () => {
     expect(result.body.ok).toBe(true);
     expect(result.body.lat).toBeCloseTo(6.1402, 4);
     expect(result.body.lng).toBeCloseTo(1.2201, 4);
+  });
+
+  it("gère consent.google.com?continue=... et extrait og:image staticmap même avec des % invalides", async () => {
+    let call = 0;
+    const mockFetch: typeof fetch = async () => {
+      call += 1;
+      if (call === 1) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              "https://consent.google.com/m?continue=https%3A%2F%2Fwww.google.com%2Fmaps%2Fplace%2FLome",
+          },
+        });
+      }
+      return new Response(
+        `<html><head><meta property="og:image" content="https://maps.google.com/maps/api/staticmap?center=6.22592%2C1.1665408&amp;zoom=15"></head><body>100% ok %invalid</body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    };
+
+    const result = await resolveGoogleMapsShortLink("https://maps.app.goo.gl/eu-consent", mockFetch);
+    expect(result.status).toBe(200);
+    expect(result.body.ok).toBe(true);
+    expect(result.body.lat).toBeCloseTo(6.22592, 4);
+    expect(result.body.lng).toBeCloseTo(1.1665408, 4);
   });
 
   it("bloque une redirection vers un domaine externe non autorisé", async () => {

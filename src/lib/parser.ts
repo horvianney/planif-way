@@ -16,14 +16,6 @@ export interface ParsedLocationLine {
 
 const SHORT_LINK_HOSTS = new Set(["maps.app.goo.gl", "goo.gl", "g.co"]);
 
-const GOOGLE_MAPS_HOSTS = new Set([
-  "maps.google.com",
-  "www.google.com",
-  "google.com",
-  "maps.google.fr",
-  "www.google.fr",
-]);
-
 export function isValidCoordinatePair(lat: number, lng: number): boolean {
   return (
     Number.isFinite(lat) &&
@@ -67,7 +59,7 @@ export function isAllowedGoogleMapsUrl(rawUrl: string): boolean {
     if (SHORT_LINK_HOSTS.has(host)) {
       return isAllowedShortMapsUrl(rawUrl) !== null;
     }
-    if (GOOGLE_MAPS_HOSTS.has(host) || /^www\.google\.[a-z.]{2,}$/.test(host) || /^maps\.google\.[a-z.]{2,}$/.test(host)) {
+    if (/^(?:maps|www)?\.?google\.[a-z.]{2,6}$/.test(host)) {
       return host.startsWith("maps.") || parsed.pathname.startsWith("/maps");
     }
     return false;
@@ -84,14 +76,14 @@ function parsePair(latStr: string, lngStr: string): { lat: number; lng: number }
 }
 
 /**
- * Extrait lat/lng depuis une URL Google Maps longue (ou redirigée).
+ * Extrait lat/lng depuis une URL Google Maps, OpenStreetMap, Apple Maps ou Waze.
  */
 export function extractCoordsFromGoogleUrl(rawUrl: string): { lat: number; lng: number } | null {
   let decoded = rawUrl;
   try {
     decoded = decodeURIComponent(rawUrl);
   } catch {
-    decoded = rawUrl;
+    decoded = rawUrl.replace(/%2C/gi, ",");
   }
 
   // 1. Format !3dLAT!4dLNG (le plus précis dans les URLs /place/)
@@ -101,10 +93,26 @@ export function extractCoordsFromGoogleUrl(rawUrl: string): { lat: number; lng: 
     if (coords) return coords;
   }
 
-  // 2. Paramètres query (?q=lat,lng, &query=lat,lng, &ll=lat,lng, &destination=lat,lng, &center=lat,lng)
+  // 2. OpenStreetMap (?mlat=...&mlon=... ou #map=zoom/lat/lng)
   try {
     const u = new URL(rawUrl);
-    for (const param of ["q", "query", "ll", "destination", "center", "sll"]) {
+    const host = u.hostname.toLowerCase();
+    if (host.includes("openstreetmap.org")) {
+      const mlat = u.searchParams.get("mlat");
+      const mlon = u.searchParams.get("mlon");
+      if (mlat && mlon) {
+        const coords = parsePair(mlat, mlon);
+        if (coords) return coords;
+      }
+      const hashMatch = u.hash.match(/#map=\d+\/(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)/);
+      if (hashMatch) {
+        const coords = parsePair(hashMatch[1], hashMatch[2]);
+        if (coords) return coords;
+      }
+    }
+
+    // 3. Paramètres query (?q=lat,lng, &query=lat,lng, &ll=lat,lng, &destination=lat,lng, &center=lat,lng)
+    for (const param of ["q", "query", "ll", "destination", "center", "sll", "daddr"]) {
       const val = u.searchParams.get(param);
       if (val) {
         const match = val.match(/(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)/);
@@ -118,20 +126,24 @@ export function extractCoordsFromGoogleUrl(rawUrl: string): { lat: number; lng: 
     // Fallback regex si URL partielle
   }
 
-  const queryRegex = decoded.match(/[?&](?:q|query|ll|destination|center)=(-?\d+(?:\.\d+)?)\s*[,;\s+]\s*(-?\d+(?:\.\d+)?)/i);
+  const queryRegex = decoded.match(
+    /[?&](?:q|query|ll|destination|center|sll|daddr)=(?:loc:)?(-?\d+(?:\.\d+)?)\s*[,;\s+]\s*(-?\d+(?:\.\d+)?)/i,
+  );
   if (queryRegex) {
     const coords = parsePair(queryRegex[1], queryRegex[2]);
     if (coords) return coords;
   }
 
-  // 3. Format /@lat,lng ou /search/lat,lng ou /place/lat,lng
+  // 4. Format /@lat,lng ou /search/lat,lng ou /place/lat,lng
   const atMatch = decoded.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
   if (atMatch) {
     const coords = parsePair(atMatch[1], atMatch[2]);
     if (coords) return coords;
   }
 
-  const pathCoordMatch = decoded.match(/\/(?:search|place|dir)\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+  const pathCoordMatch = decoded.match(
+    /\/(?:search|place|dir)\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+  );
   if (pathCoordMatch) {
     const coords = parsePair(pathCoordMatch[1], pathCoordMatch[2]);
     if (coords) return coords;
@@ -140,8 +152,31 @@ export function extractCoordsFromGoogleUrl(rawUrl: string): { lat: number; lng: 
   return null;
 }
 
+function parseDmsCoordinates(input: string): { lat: number; lng: number } | null {
+  const dmsRegex =
+    /(\d{1,2})[°\s]+(\d{1,2})['′\s]+(\d{1,2}(?:[.,]\d+)?)["″]?\s*([NS])\s*[,;\s]+\s*(\d{1,3})[°\s]+(\d{1,2})['′\s]+(\d{1,2}(?:[.,]\d+)?)["″]?\s*([EWEO])/i;
+  const m = input.match(dmsRegex);
+  if (!m) return null;
+
+  const lat =
+    Number(m[1]) +
+    Number(m[2]) / 60 +
+    Number(m[3].replace(",", ".")) / 3600;
+  const lng =
+    Number(m[5]) +
+    Number(m[6]) / 60 +
+    Number(m[7].replace(",", ".")) / 3600;
+
+  const signedLat = m[4].toUpperCase() === "S" ? -lat : lat;
+  const dirLng = m[8].toUpperCase();
+  const signedLng = dirLng === "W" || dirLng === "O" ? -lng : lng;
+
+  if (!isValidCoordinatePair(signedLat, signedLng)) return null;
+  return { lat: Number(signedLat.toFixed(6)), lng: Number(signedLng.toFixed(6)) };
+}
+
 /**
- * Analyse une ligne de texte (lien Google Maps, texte WhatsApp contenant un lien, lien court ou coordonnées brutes).
+ * Analyse une ligne de texte (lien Google Maps, OpenStreetMap, Apple Maps, WhatsApp, geo: ou coordonnées).
  */
 export function parseLocationLine(rawInput: string): ParsedLocationLine {
   const trimmed = rawInput.trim();
@@ -155,10 +190,28 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
     };
   }
 
+  // URI geo:lat,lng
+  const geoMatch = trimmed.match(/^geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i);
+  if (geoMatch) {
+    const coords = parsePair(geoMatch[1], geoMatch[2]);
+    if (coords) {
+      return {
+        raw: trimmed,
+        kind: "coordinates",
+        lat: coords.lat,
+        lng: coords.lng,
+      };
+    }
+  }
+
   // Cherche une URL dans le texte (utile si le livreur colle un message WhatsApp complet)
   const urlMatch = trimmed.match(/https?:\/\/[^\s<>()]+/i);
-  const bareShortMatch = trimmed.match(/(?:^|\s)((?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps)\/[^\s<>()]+)/i);
-  const urlCandidate = urlMatch?.[0] ?? (bareShortMatch ? `https://${bareShortMatch[1]}` : null);
+  const bareShortMatch = trimmed.match(
+    /(?:^|\s)((?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps)\/[^\s<>()]+)/i,
+  );
+  const rawUrlCandidate =
+    urlMatch?.[0] ?? (bareShortMatch ? `https://${bareShortMatch[1]}` : null);
+  const urlCandidate = rawUrlCandidate?.replace(/[.,;:'"!?]+$/, "") ?? null;
 
   if (urlCandidate) {
     const shortUrl = isAllowedShortMapsUrl(urlCandidate);
@@ -183,13 +236,41 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
           normalizedUrl: urlCandidate,
         };
       }
+      // Lien Google Maps valide sans coordonnées explicites dans l'URL (ex: /maps/place/Nom ou ?cid=...)
+      // -> résolu via /api/resolve-link (en ligne)
+      const httpsUrl = urlCandidate.replace(/^http:\/\//i, "https://");
       return {
         raw: trimmed,
-        kind: "invalid",
+        kind: "short_link",
         lat: null,
         lng: null,
-        error: "Lien Google Maps sans coordonnées détectables",
+        normalizedUrl: httpsUrl,
       };
+    }
+
+    // Support direct OpenStreetMap, Apple Maps et Waze
+    try {
+      const parsedOther = new URL(urlCandidate);
+      const host = parsedOther.hostname.toLowerCase();
+      if (
+        host.includes("openstreetmap.org") ||
+        host === "maps.apple.com" ||
+        host === "waze.com" ||
+        host === "www.waze.com"
+      ) {
+        const coords = extractCoordsFromGoogleUrl(urlCandidate);
+        if (coords) {
+          return {
+            raw: trimmed,
+            kind: "coordinates",
+            lat: coords.lat,
+            lng: coords.lng,
+            normalizedUrl: urlCandidate,
+          };
+        }
+      }
+    } catch {
+      // Ignorer URL malformée
     }
 
     return {
@@ -197,7 +278,18 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
       kind: "invalid",
       lat: null,
       lng: null,
-      error: "Lien non reconnu (utilisez un lien Google Maps ou des coordonnées)",
+      error: "Lien non reconnu (utilisez un lien Google Maps, OpenStreetMap ou des coordonnées)",
+    };
+  }
+
+  // Coordonnées DMS (ex: 6°08'15.0"N 1°12'44.3"E)
+  const dms = parseDmsCoordinates(trimmed);
+  if (dms) {
+    return {
+      raw: trimmed,
+      kind: "coordinates",
+      lat: dms.lat,
+      lng: dms.lng,
     };
   }
 

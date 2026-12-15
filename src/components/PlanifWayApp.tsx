@@ -1419,8 +1419,13 @@ export default function PlanifWayApp() {
                                 .split(/\r?\n/)
                                 .map((l) => l.trim())
                                 .filter(Boolean);
-                              if (split.length > 1) {
-                                setBatchText(split.join("\n"));
+                              const locationLikeLines = split.filter((l) =>
+                                /https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|geo:|^-?\d+(?:\.\d+)?\s*[,;\s]\s*-?\d+(?:\.\d+)?$/i.test(
+                                  l,
+                                ),
+                              );
+                              if (locationLikeLines.length > 1) {
+                                setBatchText(locationLikeLines.join("\n"));
                                 setAddMode("batch");
                                 return;
                               }
@@ -1439,13 +1444,24 @@ export default function PlanifWayApp() {
                               const val = await navigator.clipboard.readText();
                               if (!val) return;
                               if (val.includes("\n")) {
-                                setBatchText(val);
-                                setAddMode("batch");
-                              } else {
-                                setLocationFields((fields) =>
-                                  fields.map((f, idx) => (idx === index ? val : f)),
+                                const split = val
+                                  .split(/\r?\n/)
+                                  .map((l) => l.trim())
+                                  .filter(Boolean);
+                                const locationLikeLines = split.filter((l) =>
+                                  /https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|geo:|^-?\d+(?:\.\d+)?\s*[,;\s]\s*-?\d+(?:\.\d+)?$/i.test(
+                                    l,
+                                  ),
                                 );
+                                if (locationLikeLines.length > 1) {
+                                  setBatchText(locationLikeLines.join("\n"));
+                                  setAddMode("batch");
+                                  return;
+                                }
                               }
+                              setLocationFields((fields) =>
+                                fields.map((f, idx) => (idx === index ? val : f)),
+                              );
                             } catch {
                               // Presse-papiers indisponible
                             }
@@ -1478,7 +1494,8 @@ export default function PlanifWayApp() {
             <div className="mt-4 flex items-start gap-2 text-sm text-[#657386]">
               <Icon name="info" size={18} className="mt-px shrink-0" />
               <span>
-                Les liens courts nécessitent une connexion lors de leur première analyse.
+                Collez directement vos liens Google Maps (longs ou courts), OpenStreetMap ou
+                coordonnées : la conversion vers la carte est automatique.
               </span>
             </div>
           </div>

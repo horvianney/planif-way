@@ -7,6 +7,10 @@ export function buildNavigationUrl(app: NavApp, lat: number, lng: number): strin
   return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
 }
 
+export function buildOpenStreetMapUrl(lat: number, lng: number): string {
+  return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=17/${lat}/${lng}`;
+}
+
 export function sanitizePhone(phone: string): string {
   return phone.replace(/[^\d+]/g, "");
 }
