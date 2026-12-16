@@ -16,7 +16,7 @@ export interface ParsedLocationLine {
   isDuplicate?: boolean;
 }
 
-const SHORT_LINK_HOSTS = new Set(["maps.app.goo.gl", "goo.gl", "g.co"]);
+const SHORT_LINK_HOSTS = new Set(["maps.app.goo.gl", "goo.gl", "g.co", "share.google"]);
 
 export function isValidCoordinatePair(lat: number, lng: number): boolean {
   return (
@@ -34,7 +34,7 @@ export function isValidCoordinatePair(lat: number, lng: number): boolean {
  */
 export function isAllowedShortMapsUrl(rawUrl: string): string | null {
   let candidate = rawUrl.trim();
-  if (/^(maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps)\//i.test(candidate)) {
+  if (/^(maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|share\.google)\//i.test(candidate)) {
     candidate = `https://${candidate}`;
   }
   try {
@@ -144,7 +144,7 @@ export function extractCoordsFromGoogleUrl(rawUrl: string): { lat: number; lng: 
   }
 
   const pathCoordMatch = decoded.match(
-    /\/(?:search|place|dir)\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+    /\/(?:search|place|dir)\/+(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
   );
   if (pathCoordMatch) {
     const coords = parsePair(pathCoordMatch[1], pathCoordMatch[2]);
@@ -242,17 +242,24 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
     };
   }
 
-  // URI geo:lat,lng
-  const geoMatch = trimmed.match(/geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i);
-  if (geoMatch) {
-    const coords = parsePair(geoMatch[1], geoMatch[2]);
-    if (coords) {
+  // URI geo:0,0?q=lat,lng(Label) ou geo:lat,lng
+  const geoUriMatch = trimmed.match(/geo:[^\s<>()]+/i);
+  if (geoUriMatch) {
+    const uri = geoUriMatch[0];
+    const geoQueryMatch = uri.match(/[?&]q=(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)/i);
+    const geoBaseMatch = uri.match(/^geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i);
+    const coords = geoQueryMatch
+      ? parsePair(geoQueryMatch[1], geoQueryMatch[2])
+      : geoBaseMatch
+        ? parsePair(geoBaseMatch[1], geoBaseMatch[2])
+        : null;
+    if (coords && !(coords.lat === 0 && coords.lng === 0 && geoQueryMatch)) {
       return {
         raw: trimmed,
         kind: "coordinates",
         lat: coords.lat,
         lng: coords.lng,
-        ...extractMetadataFromWhatsAppText(trimmed, geoMatch[0]),
+        ...extractMetadataFromWhatsAppText(trimmed, uri),
       };
     }
   }
@@ -260,7 +267,7 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
   // Cherche une URL dans le texte (utile si le livreur colle un message WhatsApp complet)
   const urlMatch = trimmed.match(/https?:\/\/[^\s<>()]+/i);
   const bareShortMatch = trimmed.match(
-    /(?:^|\s)((?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps)\/[^\s<>()]+)/i,
+    /(?:^|\s)((?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|share\.google)\/[^\s<>()]+)/i,
   );
   const rawToken = urlMatch?.[0] ?? bareShortMatch?.[1] ?? null;
   const rawUrlCandidate =

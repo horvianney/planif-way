@@ -74,6 +74,19 @@ describe("Parseur de liens et coordonnées (F2)", () => {
     expect(geo.kind).toBe("coordinates");
     expect(geo.lat).toBeCloseTo(6.131, 3);
 
+    const geoZero = parseLocationLine("geo:0,0?q=6.1375,1.2123(Client Koffi)");
+    expect(geoZero.kind).toBe("coordinates");
+    expect(geoZero.lat).toBeCloseTo(6.1375, 4);
+    expect(geoZero.lng).toBeCloseTo(1.2123, 4);
+
+    const dirDoubleSlash = parseLocationLine("https://www.google.com/maps/dir//6.1402,1.2201");
+    expect(dirDoubleSlash.kind).toBe("coordinates");
+    expect(dirDoubleSlash.lat).toBeCloseTo(6.1402, 4);
+
+    const shareGoogle = parseLocationLine("https://share.google/AbCdEf123");
+    expect(shareGoogle.kind).toBe("short_link");
+    expect(shareGoogle.normalizedUrl).toBe("https://share.google/AbCdEf123");
+
     const dms = parseLocationLine(`6°08'15.0"N 1°12'44.3"E`);
     expect(dms.kind).toBe("coordinates");
     expect(dms.lat).toBeCloseTo(6.1375, 3);
@@ -274,6 +287,25 @@ describe("Sécurité de la fonction serverless /api/resolve-link", () => {
     const result = await resolveGoogleMapsShortLink("https://www.google.com/maps/place/Lome", mockFetch);
     expect(result.status).toBe(422);
     expect(result.body.ok).toBe(false);
+  });
+
+  it("résout un lien share.google via meta refresh HTML vers Google Maps", async () => {
+    let call = 0;
+    const mockFetch: typeof fetch = async () => {
+      call += 1;
+      if (call === 1) {
+        return new Response(
+          `<html><head><meta http-equiv="refresh" content="0;url=https://www.google.com/maps/place/Tokoin/@6.1402,1.2201,17z"></head></html>`,
+          { status: 200, headers: { "content-type": "text/html" } },
+        );
+      }
+      return new Response("", { status: 200 });
+    };
+
+    const result = await resolveGoogleMapsShortLink("https://share.google/AbCdEf123", mockFetch);
+    expect(result.status).toBe(200);
+    expect(result.body.ok).toBe(true);
+    expect(result.body.lat).toBeCloseTo(6.1402, 4);
   });
 
   it("bloque une redirection vers un domaine externe non autorisé", async () => {

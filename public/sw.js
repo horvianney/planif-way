@@ -1,4 +1,4 @@
-const CACHE_NAME = "planif-way-v3";
+const CACHE_NAME = "planif-way-v4";
 const OSM_TILE_CACHE = "planif-way-osm-tiles-v1";
 const MAX_OSM_TILES = 250;
 

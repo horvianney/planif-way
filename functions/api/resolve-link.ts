@@ -13,11 +13,11 @@ interface PagesContext {
   env: Env;
 }
 
-const ALLOWED_SHORT_HOSTS = new Set(["maps.app.goo.gl", "goo.gl", "g.co"]);
+const ALLOWED_SHORT_HOSTS = new Set(["maps.app.goo.gl", "goo.gl", "g.co", "share.google"]);
 const ALLOWED_GOOGLE_HOST_REGEX =
-  /^(maps\.app\.goo\.gl|goo\.gl|g\.co|consent\.google\.[a-z.]{2,6}|(?:maps|www)?\.?google\.[a-z.]{2,6})$/i;
+  /^(maps\.app\.goo\.gl|goo\.gl|g\.co|share\.google|consent\.google\.[a-z.]{2,6}|(?:maps|www)?\.?google\.[a-z.]{2,6})$/i;
 
-const MAX_REDIRECTS = 6;
+const MAX_REDIRECTS = 8;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 40;
 
@@ -146,6 +146,30 @@ function extractCanonicalOrMetaUrlCoords(html: string): { lat: number; lng: numb
   return null;
 }
 
+function extractMetaRedirectUrl(html: string, baseUrl: URL): URL | null {
+  const refreshMatch = html.match(
+    /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)/i,
+  )?.[1];
+  const canonicalMatch = html.match(
+    /<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i,
+  )?.[1];
+  const ogUrlMatch = html.match(
+    /<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i,
+  )?.[1];
+
+  for (const rawCandidate of [refreshMatch, ogUrlMatch, canonicalMatch]) {
+    if (!rawCandidate) continue;
+    try {
+      const resolved = new URL(rawCandidate.replace(/&amp;/g, "&"), baseUrl).toString();
+      if (resolved === baseUrl.toString()) continue;
+      const validated = isAllowedRedirectTarget(resolved);
+      if (validated) return validated;
+    } catch {
+      // Ignorer URL malformée
+    }
+  }
+  return null;
+}
 function extractPreviewPlacePath(html: string): string | null {
   const match = html.match(/(\/maps\/preview\/place\?[^"'\s<>]+)/);
   if (!match) return null;
@@ -332,6 +356,13 @@ export async function resolveGoogleMapsShortLink(
             }
           }
         }
+      }
+
+      // 3. Fallback si Firebase/Google renvoie une page HTML avec meta-refresh / canonical vers Maps
+      const nextHtmlTarget = extractMetaRedirectUrl(html, currentUrl);
+      if (nextHtmlTarget) {
+        currentUrl = nextHtmlTarget;
+        continue;
       }
 
       if (/consent\.google\./i.test(html) || /Before you continue/i.test(html)) {

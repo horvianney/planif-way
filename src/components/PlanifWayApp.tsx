@@ -353,11 +353,10 @@ export default function PlanifWayApp() {
     incomingHandledRef.current = true;
 
     const params = new URLSearchParams(window.location.search);
-    const sharedPayload =
-      params.get("add") ||
-      params.get("url") ||
-      params.get("text") ||
-      "";
+    const sharedParts = [params.get("add"), params.get("url"), params.get("text")]
+      .map((v) => (v ?? "").trim())
+      .filter(Boolean);
+    const sharedPayload = sharedParts.join(" ");
     const sharedTitle = params.get("title") || "";
 
     if (!sharedPayload.trim()) return;
@@ -1611,7 +1610,7 @@ export default function PlanifWayApp() {
                           setBatchText((prev) => (prev ? `${prev}\n${txt}` : txt));
                         }
                       } catch {
-                        // Presse-papiers bloqué
+                        showNotice("Appuyez longuement dans la zone puis Coller.");
                       }
                     }}
                     className="flex h-10 items-center gap-1.5 rounded-xl bg-[#123C74] px-3 text-sm font-bold text-white"
@@ -1683,7 +1682,7 @@ export default function PlanifWayApp() {
                                 .map((l) => l.trim())
                                 .filter(Boolean);
                               const locationLikeLines = split.filter((l) =>
-                                /https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|geo:|^-?\d+(?:\.\d+)?\s*[,;\s]\s*-?\d+(?:\.\d+)?$/i.test(
+                                /https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|share\.google|geo:|^-?\d+(?:\.\d+)?\s*[,;\s]\s*-?\d+(?:\.\d+)?$/i.test(
                                   l,
                                 ),
                               );
@@ -1712,7 +1711,7 @@ export default function PlanifWayApp() {
                                   .map((l) => l.trim())
                                   .filter(Boolean);
                                 const locationLikeLines = split.filter((l) =>
-                                  /https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|geo:|^-?\d+(?:\.\d+)?\s*[,;\s]\s*-?\d+(?:\.\d+)?$/i.test(
+                                  /https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps|share\.google|geo:|^-?\d+(?:\.\d+)?\s*[,;\s]\s*-?\d+(?:\.\d+)?$/i.test(
                                     l,
                                   ),
                                 );
@@ -1726,7 +1725,7 @@ export default function PlanifWayApp() {
                                 fields.map((f, idx) => (idx === index ? val : f)),
                               );
                             } catch {
-                              // Presse-papiers indisponible
+                              showNotice("Appuyez longuement dans le champ puis Coller.");
                             }
                           }}
                           className={`flex h-11 shrink-0 items-center gap-1.5 rounded-xl px-3 text-sm font-bold ${
