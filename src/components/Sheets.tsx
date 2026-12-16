@@ -14,6 +14,9 @@ export type SheetKind =
   | "custom-start"
   | "edit-delivery"
   | "nav-setting"
+  | "country-code"
+  | "save-favorite"
+  | "share-confirm"
   | null;
 
 interface SheetsProps {
@@ -24,6 +27,8 @@ interface SheetsProps {
   editingDelivery: Delivery | null;
   preferredNavApp: NavApp;
   alwaysUseNavApp: boolean;
+  defaultCountryCode: string;
+  pendingShareLabel?: string | null;
   onSelectNavApp: (app: NavApp, alwaysUse: boolean, launchNow: boolean) => void;
   onConfirmDelivery: (amount: number) => void;
   onDeferDelivery: () => void;
@@ -32,7 +37,19 @@ interface SheetsProps {
   onExportCsv: () => void;
   onExportText: () => void;
   onSubmitCustomStart: (rawInput: string) => Promise<string | null>;
+  onSaveCountryCode: (code: string) => void;
+  onSaveFavoriteStart: (label: string) => void;
+  onConfirmShareChoice: (mode: "append" | "new") => void;
 }
+
+const COUNTRY_PRESETS = [
+  { code: "228", label: "Togo (+228)" },
+  { code: "229", label: "Bénin (+229)" },
+  { code: "225", label: "Côte d’Ivoire (+225)" },
+  { code: "221", label: "Sénégal (+221)" },
+  { code: "226", label: "Burkina Faso (+226)" },
+  { code: "33", label: "France (+33)" },
+];
 
 export function Sheets({
   sheet,
@@ -42,6 +59,8 @@ export function Sheets({
   editingDelivery,
   preferredNavApp,
   alwaysUseNavApp,
+  defaultCountryCode,
+  pendingShareLabel,
   onSelectNavApp,
   onConfirmDelivery,
   onDeferDelivery,
@@ -50,6 +69,9 @@ export function Sheets({
   onExportCsv,
   onExportText,
   onSubmitCustomStart,
+  onSaveCountryCode,
+  onSaveFavoriteStart,
+  onConfirmShareChoice,
 }: SheetsProps) {
   const [navChoice, setNavChoice] = useState<NavApp>(preferredNavApp);
   const [alwaysCheck, setAlwaysCheck] = useState(alwaysUseNavApp);
@@ -63,10 +85,14 @@ export function Sheets({
   const [customStartError, setCustomStartError] = useState<string | null>(null);
   const [customStartBusy, setCustomStartBusy] = useState(false);
 
+  const [countryInput, setCountryInput] = useState(defaultCountryCode);
+  const [favLabel, setFavLabel] = useState("Dépôt / Boutique");
+
   useEffect(() => {
     setNavChoice(preferredNavApp);
     setAlwaysCheck(alwaysUseNavApp);
-  }, [preferredNavApp, alwaysUseNavApp, sheet]);
+    setCountryInput(defaultCountryCode);
+  }, [preferredNavApp, alwaysUseNavApp, defaultCountryCode, sheet]);
 
   useEffect(() => {
     if (sheet === "confirm" && activeDelivery) {
@@ -79,6 +105,9 @@ export function Sheets({
     }
     if (sheet === "custom-start") {
       setCustomStartError(null);
+    }
+    if (sheet === "save-favorite") {
+      setFavLabel("Dépôt / Boutique");
     }
   }, [sheet, activeDelivery, editingDelivery]);
 
@@ -159,6 +188,34 @@ export function Sheets({
                   }
                 />
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setNavChoice("organic-maps");
+                  onSelectNavApp("organic-maps", alwaysCheck, sheet === "navigation");
+                }}
+                className={`flex h-16 w-full items-center gap-4 rounded-2xl px-4 text-left ${
+                  navChoice === "organic-maps"
+                    ? "border-2 border-[#2D68AC] bg-[#F2F7FC]"
+                    : "border border-[#DDE3EA]"
+                }`}
+              >
+                <div className="grid size-10 place-items-center rounded-xl bg-[#178653] text-white">
+                  <Icon name="route" />
+                </div>
+                <div className="flex-1">
+                  <b className="block">Organic Maps</b>
+                  <span className="text-xs text-[#687689]">OpenStreetMap hors ligne</span>
+                </div>
+                <span
+                  className={
+                    navChoice === "organic-maps"
+                      ? "grid size-5 place-items-center rounded-full border-[5px] border-[#123C74]"
+                      : "size-5 rounded-full border-2 border-[#9AA5B1]"
+                  }
+                />
+              </button>
             </div>
             <label className="mt-5 flex items-center gap-3 font-semibold">
               <input
@@ -173,6 +230,116 @@ export function Sheets({
               />
               Toujours utiliser ce choix
             </label>
+          </>
+        )}
+
+        {sheet === "country-code" && (
+          <>
+            <h2 className="text-2xl font-black">Indicatif WhatsApp</h2>
+            <p className="mt-1 text-sm text-[#687689]">
+              Ajouté automatiquement aux numéros locaux (sans +).
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              {COUNTRY_PRESETS.map((p) => (
+                <button
+                  type="button"
+                  key={p.code}
+                  onClick={() => {
+                    onSaveCountryCode(p.code);
+                    close();
+                  }}
+                  className={`min-h-12 rounded-xl border px-3 text-sm font-bold text-left ${
+                    defaultCountryCode === p.code
+                      ? "border-2 border-[#123C74] bg-[#E7EEF7] text-[#123C74]"
+                      : "border-[#DDE3EA] bg-white"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-4 flex items-center gap-2">
+              <span className="font-extrabold text-[#123C74]">+</span>
+              <input
+                inputMode="numeric"
+                value={countryInput}
+                onChange={(e) => setCountryInput(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                placeholder="228"
+                className="h-12 flex-1 rounded-xl border-2 border-[#CBD5E1] px-3 font-bold outline-none focus:border-[#2D68AC]"
+              />
+              <Button
+                onClick={() => {
+                  if (countryInput.length >= 1) {
+                    onSaveCountryCode(countryInput);
+                    close();
+                  }
+                }}
+                className="min-h-12 px-4"
+              >
+                OK
+              </Button>
+            </div>
+          </>
+        )}
+
+        {sheet === "save-favorite" && (
+          <>
+            <h2 className="text-2xl font-black">Enregistrer ce départ</h2>
+            <p className="mt-1 text-sm text-[#687689]">
+              Donnez un nom court pour le réutiliser en un tap.
+            </p>
+            <input
+              value={favLabel}
+              onChange={(e) => setFavLabel(e.target.value)}
+              placeholder="Ex : Dépôt Tokoin"
+              className="mt-4 h-13 w-full rounded-2xl border-2 border-[#CBD5E1] px-4 font-semibold outline-none focus:border-[#2D68AC]"
+            />
+            <Button
+              disabled={!favLabel.trim()}
+              onClick={() => {
+                onSaveFavoriteStart(favLabel.trim());
+                close();
+              }}
+              icon="check"
+              className="mt-5 w-full"
+            >
+              Enregistrer en favori
+            </Button>
+          </>
+        )}
+
+        {sheet === "share-confirm" && (
+          <>
+            <div className="grid size-12 place-items-center rounded-full bg-[#E7EEF7] text-[#123C74]">
+              <Icon name="share" />
+            </div>
+            <h2 className="mt-4 text-2xl font-black">Position reçue</h2>
+            <p className="mt-2 leading-relaxed text-[#526173]">
+              Une tournée est déjà en cours
+              {pendingShareLabel ? ` (${pendingShareLabel})` : ""}. Que souhaitez-vous faire ?
+            </p>
+            <Button
+              onClick={() => onConfirmShareChoice("append")}
+              icon="plus"
+              className="mt-6 w-full"
+            >
+              Ajouter à la tournée en cours
+            </Button>
+            <Button
+              onClick={() => onConfirmShareChoice("new")}
+              variant="secondary"
+              icon="route"
+              className="mt-3 w-full"
+            >
+              Créer une nouvelle tournée
+            </Button>
+            <button
+              type="button"
+              onClick={close}
+              className="mt-3 h-12 w-full font-bold text-[#637285]"
+            >
+              Annuler
+            </button>
           </>
         )}
 
@@ -288,7 +455,7 @@ export function Sheets({
                   inputMode="tel"
                   value={editPhone}
                   onChange={(e) => setEditPhone(e.target.value)}
-                  placeholder="Ex : +228 90 12 34 56"
+                  placeholder="Ex : 90 12 34 56"
                   className="mt-1.5 h-13 w-full rounded-2xl border-2 border-[#CBD5E1] px-4 font-semibold outline-none focus:border-[#2D68AC]"
                 />
               </div>

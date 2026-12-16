@@ -1,5 +1,5 @@
 export type Platform = "android" | "iphone";
-export type NavApp = "google-maps" | "waze";
+export type NavApp = "google-maps" | "waze" | "organic-maps";
 export type DeliveryStatus = "pending" | "delivered" | "deferred" | "cancelled";
 export type TourStatus = "draft" | "active" | "completed";
 
@@ -8,6 +8,13 @@ export interface GeoPoint {
   lng: number;
   accuracy?: number;
   label?: string;
+}
+
+export interface FavoriteStart {
+  id: string;
+  label: string;
+  lat: number;
+  lng: number;
 }
 
 export interface Delivery {
@@ -43,9 +50,11 @@ export interface AppSettings {
   navApp: NavApp;
   alwaysUseNavApp: boolean;
   currency: "FCFA";
+  defaultCountryCode: string;
   darkMode: boolean;
   onboardingCompleted: boolean;
   simulatedOffline: boolean;
+  favoriteStarts: FavoriteStart[];
 }
 
 export const MAX_DELIVERIES_PER_TOUR = 10;

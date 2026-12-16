@@ -23,7 +23,8 @@ export type Screen =
   | "history"
   | "history-detail"
   | "settings"
-  | "help";
+  | "help"
+  | "about";
 
 export type IconName =
   | "arrow"
@@ -320,6 +321,10 @@ export function DeliveryCard({
   ordered = true,
   onClick,
   onDelete,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp = false,
+  canMoveDown = false,
 }: {
   index: number;
   delivery: Delivery;
@@ -327,6 +332,10 @@ export function DeliveryCard({
   ordered?: boolean;
   onClick?: () => void;
   onDelete?: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
 }) {
   const delivered = delivery.status === "delivered";
   const deferred = delivery.status === "deferred";
@@ -423,6 +432,28 @@ export function DeliveryCard({
                 {formatDistance(delivery.distanceFromPrevMeters)}{" "}
                 <span className="font-normal text-[#526173]">depuis l’arrêt précédent</span>
               </span>
+              {(onMoveUp || onMoveDown) && (
+                <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    aria-label={`Monter ${title}`}
+                    disabled={!canMoveUp}
+                    onClick={onMoveUp}
+                    className="grid size-9 place-items-center rounded-xl border border-[#D8E0EA] bg-white text-sm font-black text-[#123C74] disabled:opacity-30"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Descendre ${title}`}
+                    disabled={!canMoveDown}
+                    onClick={onMoveDown}
+                    className="grid size-9 place-items-center rounded-xl border border-[#D8E0EA] bg-white text-sm font-black text-[#123C74] disabled:opacity-30"
+                  >
+                    ↓
+                  </button>
+                </div>
+              )}
               {(delivered || deferred || cancelled) && (
                 <Status tone={delivered ? "success" : cancelled ? "danger" : "wait"}>
                   {delivered ? "Livrée" : cancelled ? "Annulée" : "Reportée"}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type LType from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { formatFcfa } from "@/lib/export";
@@ -20,6 +20,7 @@ function escapeHtml(text: string): string {
 interface OsmMapProps {
   mode: "start" | "route";
   startPoint: GeoPoint | null;
+  liveGps?: GeoPoint | null;
   deliveries?: Delivery[];
   featuredDeliveryId?: string | null;
   offline?: boolean;
@@ -31,6 +32,7 @@ interface OsmMapProps {
 export default function OsmMap({
   mode,
   startPoint,
+  liveGps = null,
   deliveries = [],
   featuredDeliveryId = null,
   offline = false,
@@ -41,9 +43,10 @@ export default function OsmMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<LType.Map | null>(null);
   const layerGroupRef = useRef<LType.LayerGroup | null>(null);
-  const tileLayerRef = useRef<LType.TileLayer | null>(null);
+  const liveLayerRef = useRef<LType.LayerGroup | null>(null);
   const onPickRef = useRef(onPickStartPoint);
   const onSelectRef = useRef(onSelectDelivery);
+  const hasFittedRouteRef = useRef(false);
 
   onPickRef.current = onPickStartPoint;
   onSelectRef.current = onSelectDelivery;
@@ -71,18 +74,13 @@ export default function OsmMap({
       L.control.zoom({ position: "bottomright" }).addTo(map);
       map.attributionControl.setPrefix(false);
 
-      const tileLayer = L.tileLayer(
-        "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-        {
-          attribution: "© OpenStreetMap",
-          maxZoom: 19,
-        },
-      );
-      if (!offline) {
-        tileLayer.addTo(map);
-      }
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "© OpenStreetMap",
+        maxZoom: 19,
+      }).addTo(map);
 
       const group = L.layerGroup().addTo(map);
+      const liveGroup = L.layerGroup().addTo(map);
 
       map.on("click", (ev: LType.LeafletMouseEvent) => {
         if (mode === "start" && onPickRef.current) {
@@ -96,7 +94,7 @@ export default function OsmMap({
 
       mapRef.current = map;
       layerGroupRef.current = group;
-      tileLayerRef.current = tileLayer;
+      liveLayerRef.current = liveGroup;
 
       if (typeof ResizeObserver !== "undefined" && containerRef.current) {
         const observer = new ResizeObserver(() => {
@@ -111,6 +109,7 @@ export default function OsmMap({
 
     return () => {
       disposed = true;
+      hasFittedRouteRef.current = false;
       if (mapRef.current) {
         const obs = (mapRef.current as unknown as { _resizeObserver?: ResizeObserver })
           ._resizeObserver;
@@ -118,25 +117,54 @@ export default function OsmMap({
         mapRef.current.remove();
         mapRef.current = null;
         layerGroupRef.current = null;
-        tileLayerRef.current = null;
+        liveLayerRef.current = null;
       }
     };
   }, [mode]);
 
-  // Gestion tuiles en ligne / hors ligne
+  // Synchronisation du marqueur GPS temps réel en mode "route"
   useEffect(() => {
-    const map = mapRef.current;
-    const tiles = tileLayerRef.current;
-    if (!map || !tiles) return;
+    let cancelled = false;
+    async function syncLiveGps() {
+      const map = mapRef.current;
+      const liveGroup = liveLayerRef.current;
+      if (!map || !liveGroup) return;
 
-    if (offline) {
-      if (map.hasLayer(tiles)) map.removeLayer(tiles);
-    } else {
-      if (!map.hasLayer(tiles)) tiles.addTo(map);
+      const L = (await import("leaflet")).default;
+      if (cancelled || !liveLayerRef.current) return;
+
+      liveGroup.clearLayers();
+      if (mode !== "route" || !liveGps) return;
+
+      if (liveGps.accuracy && liveGps.accuracy > 0) {
+        L.circle([liveGps.lat, liveGps.lng], {
+          radius: Math.min(liveGps.accuracy, 400),
+          color: "#2563EB",
+          weight: 1,
+          fillColor: "#3B82F6",
+          fillOpacity: 0.14,
+        }).addTo(liveGroup);
+      }
+
+      const gpsIcon = L.divIcon({
+        className: "",
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+        html: `<div style="width:18px;height:18px;border-radius:9999px;background:#2563EB;border:3px solid #ffffff;box-shadow:0 0 0 4px rgba(37,99,235,0.28);"></div>`,
+      });
+
+      L.marker([liveGps.lat, liveGps.lng], { icon: gpsIcon })
+        .bindPopup("<b>Votre position actuelle</b>")
+        .addTo(liveGroup);
     }
-  }, [offline]);
 
-  // Mise à jour des marqueurs, cercle de précision et tracé de tournée
+    void syncLiveGps();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, liveGps]);
+
+  // Mise à jour des marqueurs de départ, arrêts et tracé de tournée
   useEffect(() => {
     let cancelled = false;
 
@@ -192,7 +220,6 @@ export default function OsmMap({
         return;
       }
 
-      // Mode "route" : départ + arrêts numérotés + tracé Haversine
       const boundsPoints: [number, number][] = [];
       const routePath: [number, number][] = [];
 
@@ -273,10 +300,14 @@ export default function OsmMap({
         }).addTo(group);
       }
 
-      if (boundsPoints.length >= 2) {
-        map.fitBounds(boundsPoints, { padding: [28, 28], maxZoom: 16 });
-      } else if (boundsPoints.length === 1) {
-        map.setView(boundsPoints[0], 15);
+      if (!hasFittedRouteRef.current) {
+        if (boundsPoints.length >= 2) {
+          map.fitBounds(boundsPoints, { padding: [28, 28], maxZoom: 16 });
+          hasFittedRouteRef.current = true;
+        } else if (boundsPoints.length === 1) {
+          map.setView(boundsPoints[0], 15);
+          hasFittedRouteRef.current = true;
+        }
       }
     }
 
@@ -287,6 +318,37 @@ export default function OsmMap({
     };
   }, [mode, startPoint, deliveries, featuredDeliveryId]);
 
+  const handleRecenter = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (mode === "start") {
+      const target = liveGps ?? startPoint;
+      if (target) {
+        map.setView([target.lat, target.lng], 16, { animate: true });
+      }
+      return;
+    }
+
+    if (liveGps) {
+      map.setView([liveGps.lat, liveGps.lng], 15, { animate: true });
+      return;
+    }
+
+    const pts: [number, number][] = [];
+    if (startPoint) pts.push([startPoint.lat, startPoint.lng]);
+    deliveries.forEach((d) => {
+      if (d.status !== "cancelled" && d.lat !== null && d.lng !== null) {
+        pts.push([d.lat, d.lng]);
+      }
+    });
+    if (pts.length >= 2) {
+      map.fitBounds(pts, { padding: [28, 28], maxZoom: 16 });
+    } else if (pts.length === 1) {
+      map.setView(pts[0], 15, { animate: true });
+    }
+  }, [mode, liveGps, startPoint, deliveries]);
+
   return (
     <div
       className={`relative isolate overflow-hidden rounded-[24px] border border-[#D4DCE6] bg-[#DDE8DF] map-grid ${className}`}
@@ -294,9 +356,18 @@ export default function OsmMap({
       <div ref={containerRef} className="h-full w-full" />
       {offline && (
         <div className="pointer-events-none absolute left-3 top-3 z-[500] rounded-lg bg-[#FFF0D8]/95 px-2.5 py-1 text-xs font-bold text-[#7A4600] shadow-sm">
-          Fond de carte hors ligne
+          Hors ligne (tuiles en cache)
         </div>
       )}
+      <button
+        type="button"
+        onClick={handleRecenter}
+        aria-label="Recentrer la carte"
+        className="absolute bottom-3 left-3 z-[500] flex items-center gap-1.5 rounded-xl bg-white/95 px-3 py-1.5 text-xs font-extrabold text-[#123C74] shadow-md"
+      >
+        <span className="size-2 rounded-full bg-[#2563EB]" />
+        Recentrer
+      </button>
     </div>
   );
 }

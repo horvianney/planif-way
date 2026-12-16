@@ -9,7 +9,10 @@ function toRadians(deg: number): number {
 /**
  * Distance à vol d'oiseau entre deux coordonnées GPS (formule de Haversine).
  */
-export function haversineMeters(a: Pick<GeoPoint, "lat" | "lng">, b: Pick<GeoPoint, "lat" | "lng">): number {
+export function haversineMeters(
+  a: Pick<GeoPoint, "lat" | "lng">,
+  b: Pick<GeoPoint, "lat" | "lng">,
+): number {
   const dLat = toRadians(b.lat - a.lat);
   const dLng = toRadians(b.lng - a.lng);
   const lat1 = toRadians(a.lat);
@@ -47,52 +50,104 @@ export function areCoordinatesDuplicate(
 }
 
 /**
- * Trie une liste de livraisons éligibles par l'algorithme du plus proche voisin
- * à partir d'un point d'origine, sans retour au point de départ.
+ * Amélioration locale 2-opt sur trajet ouvert (sans retour au départ)
+ * pour supprimer les croisements après le tri du plus proche voisin.
  */
+function improveOpenPath2Opt(
+  origin: Pick<GeoPoint, "lat" | "lng">,
+  resolvedStops: Delivery[],
+): Delivery[] {
+  const n = resolvedStops.length;
+  if (n < 3) return resolvedStops;
+
+  const route = [...resolvedStops];
+  const pointOf = (idx: number): Pick<GeoPoint, "lat" | "lng"> =>
+    idx < 0 ? origin : { lat: route[idx].lat!, lng: route[idx].lng! };
+
+  let improved = true;
+  let passes = 0;
+  while (improved && passes < 20) {
+    improved = false;
+    passes += 1;
+
+    for (let i = 0; i < n - 1; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const prev = pointOf(i - 1);
+        const a = pointOf(i);
+        const b = pointOf(j);
+        const next = j + 1 < n ? pointOf(j + 1) : null;
+
+        const currentCost =
+          haversineMeters(prev, a) + (next ? haversineMeters(b, next) : 0);
+        const swappedCost =
+          haversineMeters(prev, b) + (next ? haversineMeters(a, next) : 0);
+
+        if (swappedCost + 1e-3 < currentCost) {
+          let lo = i;
+          let hi = j;
+          while (lo < hi) {
+            const tmp = route[lo];
+            route[lo] = route[hi];
+            route[hi] = tmp;
+            lo += 1;
+            hi -= 1;
+          }
+          improved = true;
+        }
+      }
+    }
+  }
+
+  return route;
+}
+
+function attachLegDistances(
+  origin: Pick<GeoPoint, "lat" | "lng">,
+  items: Delivery[],
+): { ordered: Delivery[]; lastPoint: Pick<GeoPoint, "lat" | "lng">; totalMeters: number } {
+  let cursor: Pick<GeoPoint, "lat" | "lng"> = origin;
+  let totalMeters = 0;
+  const ordered = items.map((item) => {
+    if (item.lat === null || item.lng === null) {
+      return { ...item, distanceFromPrevMeters: null };
+    }
+    const d = haversineMeters(cursor, { lat: item.lat, lng: item.lng });
+    totalMeters += d;
+    cursor = { lat: item.lat, lng: item.lng };
+    return { ...item, distanceFromPrevMeters: d };
+  });
+  return { ordered, lastPoint: cursor, totalMeters };
+}
+
 function orderGroupNearestNeighbor(
   origin: Pick<GeoPoint, "lat" | "lng">,
   items: Delivery[],
 ): { ordered: Delivery[]; lastPoint: Pick<GeoPoint, "lat" | "lng">; totalMeters: number } {
-  const remaining = [...items];
-  const ordered: Delivery[] = [];
+  const remaining = items.filter((i) => i.lat !== null && i.lng !== null);
+  const unresolved = items.filter((i) => i.lat === null || i.lng === null);
+  const nnOrder: Delivery[] = [];
   let cursor: Pick<GeoPoint, "lat" | "lng"> = origin;
-  let totalMeters = 0;
 
   while (remaining.length > 0) {
-    let bestIdx = -1;
+    let bestIdx = 0;
     let bestDist = Infinity;
 
     for (let i = 0; i < remaining.length; i++) {
       const item = remaining[i];
-      if (item.lat === null || item.lng === null) continue;
-      const d = haversineMeters(cursor, { lat: item.lat, lng: item.lng });
+      const d = haversineMeters(cursor, { lat: item.lat!, lng: item.lng! });
       if (d < bestDist) {
         bestDist = d;
         bestIdx = i;
       }
     }
 
-    if (bestIdx === -1) {
-      // Livraisons non résolues (sans coordonnées) conservées à la fin du groupe
-      for (const unresolved of remaining) {
-        ordered.push({ ...unresolved, distanceFromPrevMeters: null });
-      }
-      break;
-    }
-
     const [chosen] = remaining.splice(bestIdx, 1);
-    totalMeters += bestDist;
-    ordered.push({
-      ...chosen,
-      distanceFromPrevMeters: bestDist,
-    });
-    if (chosen.lat !== null && chosen.lng !== null) {
-      cursor = { lat: chosen.lat, lng: chosen.lng };
-    }
+    nnOrder.push(chosen);
+    cursor = { lat: chosen.lat!, lng: chosen.lng! };
   }
 
-  return { ordered, lastPoint: cursor, totalMeters };
+  const optimized = improveOpenPath2Opt(origin, nnOrder);
+  return attachLegDistances(origin, [...optimized, ...unresolved]);
 }
 
 export interface RouteCalculationResult {
@@ -101,11 +156,8 @@ export interface RouteCalculationResult {
 }
 
 /**
- * Calcule ou recalcule l'ordre des arrêts restants depuis `origin` :
- * 1. Conserve les livraisons déjà livrées en tête (dans leur ordre d'exécution).
- * 2. Trie les livraisons "à faire" (`pending`) au plus proche voisin depuis `origin`.
- * 3. Trie les livraisons reportées (`deferred`) en fin de tournée depuis le dernier arrêt "à faire".
- * 4. Conserve les livraisons annulées (`cancelled`) hors calcul pour l'historique.
+ * Calcule ou recalcule l'ordre des arrêts restants depuis `origin`
+ * (Plus Proche Voisin + optimisation locale 2-opt, sans retour au départ).
  */
 export function calculateNearestNeighborRoute(
   origin: Pick<GeoPoint, "lat" | "lng">,
@@ -136,5 +188,42 @@ export function calculateNearestNeighborRoute(
   return {
     deliveries: reindexed,
     totalRemainingMeters: pendingResult.totalMeters + deferredResult.totalMeters,
+  };
+}
+
+/**
+ * Recalcule uniquement les distances étape par étape après une réorganisation manuelle.
+ */
+export function recomputeDistancesForOrder(
+  origin: Pick<GeoPoint, "lat" | "lng">,
+  deliveries: Delivery[],
+): RouteCalculationResult {
+  const delivered = deliveries.filter((d) => d.status === "delivered");
+  const active = deliveries.filter(
+    (d) => d.status === "pending" || d.status === "deferred",
+  );
+  const cancelled = deliveries.filter((d) => d.status === "cancelled");
+
+  const lastDelivered = [...delivered]
+    .reverse()
+    .find((d) => d.lat !== null && d.lng !== null);
+  const activeOrigin = lastDelivered
+    ? { lat: lastDelivered.lat!, lng: lastDelivered.lng! }
+    : origin;
+
+  const attached = attachLegDistances(activeOrigin, active);
+  const reindexed: Delivery[] = [
+    ...delivered.map((d, idx) => ({ ...d, orderIndex: idx })),
+    ...attached.ordered.map((d, idx) => ({ ...d, orderIndex: delivered.length + idx })),
+    ...cancelled.map((d, idx) => ({
+      ...d,
+      distanceFromPrevMeters: null,
+      orderIndex: delivered.length + attached.ordered.length + idx,
+    })),
+  ];
+
+  return {
+    deliveries: reindexed,
+    totalRemainingMeters: attached.totalMeters,
   };
 }

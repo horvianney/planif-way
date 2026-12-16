@@ -10,9 +10,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   navApp: "google-maps",
   alwaysUseNavApp: false,
   currency: "FCFA",
+  defaultCountryCode: "228",
   darkMode: false,
   onboardingCompleted: false,
   simulatedOffline: false,
+  favoriteStarts: [],
 };
 
 function openDatabase(): Promise<IDBDatabase> {

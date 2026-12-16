@@ -1,5 +1,5 @@
 import { formatDistance } from "@/lib/geo";
-import type { Delivery, Tour } from "@/types/planif";
+import type { AppSettings, Delivery, Tour } from "@/types/planif";
 
 export function formatFcfa(amount: number): string {
   const rounded = Math.round(Number.isFinite(amount) ? amount : 0);
@@ -92,4 +92,17 @@ export function buildTourTextSummary(tour: Tour): string {
     return `${idx + 1}. ${label} — ${STATUS_LABEL[d.status]} — ${amount}`;
   });
   return [header, summary, "", ...lines].join("\n");
+}
+
+export function buildFullBackupJson(tours: Tour[], settings: AppSettings): string {
+  return JSON.stringify(
+    {
+      app: "Planif Way",
+      exportedAt: new Date().toISOString(),
+      settings,
+      tours,
+    },
+    null,
+    2,
+  );
 }

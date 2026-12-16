@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { calculateNearestNeighborRoute, formatDistance, haversineMeters } from "@/lib/geo";
+import { buildFullBackupJson } from "@/lib/export";
+import {
+  calculateNearestNeighborRoute,
+  formatDistance,
+  haversineMeters,
+  recomputeDistancesForOrder,
+} from "@/lib/geo";
+import { buildNavigationUrl, buildWhatsAppUrl } from "@/lib/navigation";
 import { parseBatchLocations, parseLocationLine } from "@/lib/parser";
-import type { Delivery } from "@/types/planif";
+import { DEFAULT_SETTINGS } from "@/lib/storage";
+import type { Delivery, Tour } from "@/types/planif";
 import {
   isAllowedInputShortUrl,
   isAllowedRedirectTarget,
@@ -128,6 +136,60 @@ describe("Distance Haversine et tri plus proche voisin (F3)", () => {
     // Position actuelle proche de C
     const recalc = calculateNearestNeighborRoute({ lat: 6.139, lng: 1.21 }, deliveries);
     expect(recalc.deliveries.map((d) => d.id)).toEqual(["a", "c", "b"]);
+  });
+
+  it("améliore un trajet croisé grâce au 2-opt local et recalcule après réorganisation manuelle", () => {
+    const start = { lat: 6.13, lng: 1.21 };
+    const stops: Delivery[] = [
+      makeDelivery("a", "A", 6.131, 1.215),
+      makeDelivery("b", "B", 6.145, 1.215),
+      makeDelivery("c", "C", 6.145, 1.21),
+      makeDelivery("d", "D", 6.16, 1.215),
+    ];
+    const opt = calculateNearestNeighborRoute(start, stops);
+    expect(opt.totalRemainingMeters).toBeGreaterThan(0);
+
+    // Inversion manuelle des deux premiers arrêts
+    const swapped = [opt.deliveries[1], opt.deliveries[0], opt.deliveries[2], opt.deliveries[3]];
+    const manual = recomputeDistancesForOrder(start, swapped);
+    expect(manual.totalRemainingMeters).toBeGreaterThanOrEqual(opt.totalRemainingMeters - 1);
+    expect(manual.deliveries[0].distanceFromPrevMeters).toBeCloseTo(
+      haversineMeters(start, { lat: swapped[0].lat!, lng: swapped[0].lng! }),
+      1,
+    );
+  });
+});
+
+describe("Extraction WhatsApp, indicatif pays, Organic Maps et sauvegarde JSON", () => {
+  it("extrait nom, téléphone et montant FCFA autour d'un lien WhatsApp", () => {
+    const parsed = parseLocationLine("Koffi 90 12 34 56 5000 FCFA https://maps.app.goo.gl/abc123");
+    expect(parsed.kind).toBe("short_link");
+    expect(parsed.labelHint).toBe("Koffi");
+    expect(parsed.phoneHint).toBe("90 12 34 56");
+    expect(parsed.amountHint).toBe(5000);
+  });
+
+  it("préfixe les numéros locaux pour wa.me et génère un lien Organic Maps", () => {
+    expect(buildWhatsAppUrl("90 12 34 56", "228")).toBe("https://wa.me/22890123456");
+    expect(buildWhatsAppUrl("+33 6 12 34 56 78", "228")).toBe("https://wa.me/33612345678");
+    expect(buildNavigationUrl("organic-maps", 6.1375, 1.2123, "Koffi")).toBe(
+      "https://omaps.app/map?v=1&ll=6.1375,1.2123&n=Koffi",
+    );
+  });
+
+  it("génère une sauvegarde JSON valide de l'historique et des réglages", () => {
+    const tour: Tour = {
+      id: "tour-json",
+      startedAt: 1700000000000,
+      startPoint: { lat: 6.13, lng: 1.21 },
+      status: "completed",
+      deliveries: [makeDelivery("1", "Koffi", 6.135, 1.21, "delivered")],
+    };
+    const raw = buildFullBackupJson([tour], DEFAULT_SETTINGS);
+    const parsed = JSON.parse(raw) as { app: string; tours: Tour[]; settings: typeof DEFAULT_SETTINGS };
+    expect(parsed.app).toBe("Planif Way");
+    expect(parsed.tours).toHaveLength(1);
+    expect(parsed.settings.defaultCountryCode).toBe("228");
   });
 });
 

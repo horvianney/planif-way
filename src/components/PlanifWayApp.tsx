@@ -25,6 +25,7 @@ import {
   type Screen,
 } from "@/components/ui";
 import {
+  buildFullBackupJson,
   buildTourCsv,
   buildTourTextSummary,
   formatDurationFrench,
@@ -32,7 +33,11 @@ import {
   formatTourDate,
   getTourStats,
 } from "@/lib/export";
-import { calculateNearestNeighborRoute, formatDistance } from "@/lib/geo";
+import {
+  calculateNearestNeighborRoute,
+  formatDistance,
+  recomputeDistancesForOrder,
+} from "@/lib/geo";
 import {
   buildNavigationUrl,
   buildTelUrl,
@@ -73,8 +78,21 @@ interface AnalysisEntry {
   resolvedLat?: number | null;
   resolvedLng?: number | null;
   resolvedLabel?: string;
+  resolvedPhone?: string;
+  resolvedAmount?: number;
   resolvedUrl?: string;
   resolveError?: string;
+}
+
+interface PendingSharedItem {
+  rawInput: string;
+  lat: number | null;
+  lng: number | null;
+  resolvedUrl?: string;
+  resolutionStatus: Delivery["resolutionStatus"];
+  name: string;
+  phone: string;
+  amount: number;
 }
 
 function makeId(prefix: string): string {
@@ -118,6 +136,7 @@ export default function PlanifWayApp() {
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
 
   const [startPoint, setStartPoint] = useState<GeoPoint | null>(null);
+  const [liveGps, setLiveGps] = useState<GeoPoint | null>(null);
   const [addMode, setAddMode] = useState<"fields" | "batch">("fields");
   const [locationFields, setLocationFields] = useState<string[]>([""]);
   const [batchText, setBatchText] = useState("");
@@ -126,6 +145,8 @@ export default function PlanifWayApp() {
   const [editingDeliveryId, setEditingDeliveryId] = useState<string | null>(null);
   const [focusedDeliveryId, setFocusedDeliveryId] = useState<string | null>(null);
   const [routeMapExpanded, setRouteMapExpanded] = useState(false);
+  const [routeReorderMode, setRouteReorderMode] = useState(false);
+  const [pendingShare, setPendingShare] = useState<PendingSharedItem | null>(null);
 
   const [deliveryToast, setDeliveryToast] = useState<{
     deliveryId: string;
@@ -355,6 +376,7 @@ export default function PlanifWayApp() {
             ? "pending_network"
             : "invalid";
       let resolvedUrl = parsed.normalizedUrl;
+      let label = sharedTitle.trim() || parsed.labelHint || "";
 
       if (parsed.kind === "short_link" && parsed.normalizedUrl && !isOffline) {
         const res = await resolveShortMapsLink(parsed.normalizedUrl);
@@ -363,6 +385,7 @@ export default function PlanifWayApp() {
           lng = res.lng;
           resolvedUrl = res.resolvedUrl || parsed.normalizedUrl;
           resolutionStatus = "resolved";
+          if (!label && res.label) label = res.label;
         }
       }
 
@@ -373,10 +396,21 @@ export default function PlanifWayApp() {
         return;
       }
 
+      const sharedItem: PendingSharedItem = {
+        rawInput: sharedPayload,
+        lat,
+        lng,
+        resolvedUrl,
+        resolutionStatus,
+        name: label,
+        phone: parsed.phoneHint || "",
+        amount: parsed.amountHint || 0,
+      };
+
       const existingTour = activeTour && activeTour.status !== "completed" ? activeTour : null;
-      if (existingTour && existingTour.deliveries.length >= MAX_DELIVERIES_PER_TOUR) {
-        showNotice("Tournée pleine (10 livraisons max).");
-        setScreen(existingTour.status === "active" ? "route" : "draft");
+      if (existingTour && existingTour.deliveries.length > 0) {
+        setPendingShare(sharedItem);
+        setSheet("share-confirm");
         return;
       }
 
@@ -384,39 +418,20 @@ export default function PlanifWayApp() {
       const newDelivery: Delivery = {
         id: makeId("del"),
         tourId,
-        lat,
-        lng,
-        rawInput: sharedPayload,
-        resolvedUrl,
-        resolutionStatus,
-        name: sharedTitle.trim(),
-        phone: "",
-        amount: 0,
+        ...sharedItem,
         status: "pending",
-        orderIndex: existingTour ? existingTour.deliveries.length : 0,
+        orderIndex: 0,
         distanceFromPrevMeters: null,
         createdAt: Date.now(),
       };
 
-      const nextDeliveries = existingTour
-        ? [...existingTour.deliveries, newDelivery]
-        : [newDelivery];
-
-      const nextTour: Tour = existingTour
-        ? {
-            ...existingTour,
-            deliveries:
-              existingTour.status === "active" && existingTour.startPoint
-                ? calculateNearestNeighborRoute(existingTour.startPoint, nextDeliveries).deliveries
-                : nextDeliveries,
-          }
-        : {
-            id: tourId,
-            startedAt: Date.now(),
-            startPoint: startPoint,
-            status: "draft",
-            deliveries: nextDeliveries,
-          };
+      const nextTour: Tour = {
+        id: tourId,
+        startedAt: existingTour?.startedAt ?? Date.now(),
+        startPoint,
+        status: "draft",
+        deliveries: [newDelivery],
+      };
 
       setActiveTourId(nextTour.id);
       upsertTour(nextTour);
@@ -426,11 +441,41 @@ export default function PlanifWayApp() {
           ? "Lien court ajouté (en attente de réseau)."
           : "Position ajoutée à la tournée.",
       );
-      setScreen(nextTour.status === "active" ? "route" : "draft");
+      setScreen("draft");
     }
 
     void importShared();
   }, [hydrated, isOffline, activeTour, startPoint, upsertTour, persistSettings, showNotice]);
+
+  // Suivi GPS en direct sur Départ, Tournée et Focus
+  useEffect(() => {
+    if (
+      (screen !== "start" && screen !== "route" && screen !== "focus") ||
+      typeof navigator === "undefined" ||
+      !("geolocation" in navigator)
+    ) {
+      return;
+    }
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setLiveGps({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy),
+        });
+        setGpsStatus("granted");
+      },
+      () => {
+        // Ignorer erreurs intermittentes watchPosition
+      },
+      { enableHighAccuracy: true, maximumAge: 15_000, timeout: 10_000 },
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [screen]);
 
   // Détection GPS automatique quand on arrive sur l'écran "start"
   const detectStartGps = useCallback(async () => {
@@ -708,6 +753,9 @@ export default function PlanifWayApp() {
       resolving: item.kind === "short_link" && !isOffline,
       resolvedLat: item.lat,
       resolvedLng: item.lng,
+      resolvedLabel: item.labelHint,
+      resolvedPhone: item.phoneHint,
+      resolvedAmount: item.amountHint,
       resolvedUrl: item.normalizedUrl,
     }));
 
@@ -727,7 +775,7 @@ export default function PlanifWayApp() {
               resolving: false,
               resolvedLat: res.lat,
               resolvedLng: res.lng,
-              resolvedLabel: res.label,
+              resolvedLabel: entry.resolvedLabel || res.label,
               resolvedUrl: res.resolvedUrl || entry.parsed.normalizedUrl,
             };
           }
@@ -759,7 +807,7 @@ export default function PlanifWayApp() {
                 resolving: false,
                 resolvedLat: res.lat,
                 resolvedLng: res.lng,
-                resolvedLabel: res.label,
+                resolvedLabel: e.resolvedLabel || res.label,
                 resolvedUrl: res.resolvedUrl || e.parsed.normalizedUrl,
               }
             : {
@@ -783,6 +831,9 @@ export default function PlanifWayApp() {
               parsed,
               resolvedLat: parsed.lat,
               resolvedLng: parsed.lng,
+              resolvedLabel: parsed.labelHint,
+              resolvedPhone: parsed.phoneHint,
+              resolvedAmount: parsed.amountHint,
               resolvedUrl: parsed.normalizedUrl,
               resolveError: undefined,
             }
@@ -815,8 +866,8 @@ export default function PlanifWayApp() {
         resolvedUrl: e.resolvedUrl,
         resolutionStatus: hasCoords ? "resolved" : "pending_network",
         name: e.resolvedLabel ?? "",
-        phone: "",
-        amount: 0,
+        phone: e.resolvedPhone ?? "",
+        amount: e.resolvedAmount ?? 0,
         status: "pending",
         orderIndex: (existingTour?.deliveries.length ?? 0) + idx,
         distanceFromPrevMeters: null,
@@ -874,7 +925,7 @@ export default function PlanifWayApp() {
       showNotice("Coordonnées en attente de réseau.");
       return;
     }
-    const url = buildNavigationUrl(app, delivery.lat, delivery.lng);
+    const url = buildNavigationUrl(app, delivery.lat, delivery.lng, delivery.name);
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
@@ -912,6 +963,119 @@ export default function PlanifWayApp() {
     if (!activeTour) return;
     const nextDeliveries = activeTour.deliveries.filter((d) => d.id !== id);
     upsertTour({ ...activeTour, deliveries: nextDeliveries });
+  };
+
+  const handleMoveRouteDelivery = (deliveryId: string, direction: "up" | "down") => {
+    if (!activeTour) return;
+    const deliveries = [...activeTour.deliveries];
+    const currentIndex = deliveries.findIndex((d) => d.id === deliveryId);
+    if (currentIndex === -1) return;
+
+    const targetIndex = direction === "up" ? currentIndex - 1 : currentIndex + 1;
+    if (targetIndex < 0 || targetIndex >= deliveries.length) return;
+
+    const target = deliveries[targetIndex];
+    if (target.status !== "pending" && target.status !== "deferred") return;
+
+    const tmp = deliveries[currentIndex];
+    deliveries[currentIndex] = deliveries[targetIndex];
+    deliveries[targetIndex] = tmp;
+
+    const origin = activeTour.startPoint ?? startPoint;
+    const recomputed = origin
+      ? recomputeDistancesForOrder(origin, deliveries).deliveries
+      : deliveries;
+    upsertTour({ ...activeTour, deliveries: recomputed });
+  };
+
+  const handleSaveFavoriteStart = (label: string) => {
+    if (!startPoint) return;
+    const fav = {
+      id: makeId("fav"),
+      label,
+      lat: startPoint.lat,
+      lng: startPoint.lng,
+    };
+    persistSettings((s) => ({
+      ...s,
+      favoriteStarts: [fav, ...s.favoriteStarts.slice(0, 4)],
+    }));
+    showNotice(`Favori « ${label} » enregistré.`);
+  };
+
+  const handleRemoveFavoriteStart = (id: string) => {
+    persistSettings((s) => ({
+      ...s,
+      favoriteStarts: s.favoriteStarts.filter((f) => f.id !== id),
+    }));
+  };
+
+  const handleConfirmShareChoice = (mode: "append" | "new") => {
+    if (!pendingShare) return;
+    const item = pendingShare;
+    setPendingShare(null);
+    setSheet(null);
+
+    if (mode === "append" && activeTour && activeTour.status !== "completed") {
+      if (activeTour.deliveries.length >= MAX_DELIVERIES_PER_TOUR) {
+        showNotice("Tournée pleine (10 livraisons max).");
+        setScreen(activeTour.status === "active" ? "route" : "draft");
+        return;
+      }
+      const newDelivery: Delivery = {
+        id: makeId("del"),
+        tourId: activeTour.id,
+        ...item,
+        status: "pending",
+        orderIndex: activeTour.deliveries.length,
+        distanceFromPrevMeters: null,
+        createdAt: Date.now(),
+      };
+      const merged = [...activeTour.deliveries, newDelivery];
+      const finalDeliveries =
+        activeTour.status === "active" && activeTour.startPoint
+          ? calculateNearestNeighborRoute(activeTour.startPoint, merged).deliveries
+          : merged;
+      upsertTour({ ...activeTour, deliveries: finalDeliveries });
+      showNotice("Position ajoutée à la tournée en cours.");
+      setScreen(activeTour.status === "active" ? "route" : "draft");
+      return;
+    }
+
+    const tourId = makeId("tour");
+    const newDelivery: Delivery = {
+      id: makeId("del"),
+      tourId,
+      ...item,
+      status: "pending",
+      orderIndex: 0,
+      distanceFromPrevMeters: null,
+      createdAt: Date.now(),
+    };
+    const nextTour: Tour = {
+      id: tourId,
+      startedAt: Date.now(),
+      startPoint,
+      status: "draft",
+      deliveries: [newDelivery],
+    };
+    setActiveTourId(nextTour.id);
+    upsertTour(nextTour);
+    persistSettings((s) => ({ ...s, onboardingCompleted: true }));
+    showNotice("Nouvelle tournée créée.");
+    setScreen("draft");
+  };
+
+  const handleExportFullBackup = () => {
+    const json = buildFullBackupJson(tours, settings);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `planif-way-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showNotice("Sauvegarde JSON téléchargée.");
   };
 
   const exportCsvForTour = (tour: Tour | null) => {
@@ -1317,6 +1481,56 @@ export default function PlanifWayApp() {
                 Coller position
               </button>
             </div>
+
+            {startPoint && (
+              <button
+                type="button"
+                onClick={() => setSheet("save-favorite")}
+                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[#B9C7D6] text-xs font-extrabold text-[#123C74]"
+              >
+                <Icon name="plus" size={15} />
+                Enregistrer ce départ en favori
+              </button>
+            )}
+
+            {settings.favoriteStarts.length > 0 && (
+              <div className="mt-4">
+                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[#6B7888]">
+                  Départs favoris
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {settings.favoriteStarts.map((fav) => (
+                    <div
+                      key={fav.id}
+                      className="flex items-center rounded-full border border-[#D8E0EA] bg-white pl-3 pr-1.5 py-1"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStartPoint({
+                            lat: fav.lat,
+                            lng: fav.lng,
+                            label: fav.label,
+                          });
+                          setGpsStatus("granted");
+                        }}
+                        className="text-xs font-bold text-[#123C74]"
+                      >
+                        {fav.label}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Supprimer ${fav.label}`}
+                        onClick={() => handleRemoveFavoriteStart(fav.id)}
+                        className="ml-1 grid size-6 place-items-center rounded-full text-[#687689]"
+                      >
+                        <Icon name="close" size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           <div className="p-5">
             <Button
@@ -1820,6 +2034,7 @@ export default function PlanifWayApp() {
                 <OsmMap
                   mode="route"
                   startPoint={activeTour?.startPoint ?? startPoint}
+                  liveGps={liveGps}
                   deliveries={deliveries}
                   featuredDeliveryId={nextActiveDelivery?.id ?? null}
                   offline={isOffline}
@@ -1836,38 +2051,72 @@ export default function PlanifWayApp() {
               </div>
             </div>
 
-            <div className="mb-1 flex items-center justify-between">
+            <div className="mb-1 flex items-center justify-between gap-2">
               <p className="font-extrabold">
                 {stats.deliveredCount}/{stats.activeCount} livrées
               </p>
-              <span className="text-sm font-semibold text-[#526173]">
-                {stats.deferredCount > 0
-                  ? `${stats.deferredCount} reportée(s)`
-                  : `≈ ${formatDistance(totalRouteMeters)}`}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-[#526173]">
+                  {stats.deferredCount > 0
+                    ? `${stats.deferredCount} reportée(s)`
+                    : `≈ ${formatDistance(totalRouteMeters)}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRouteReorderMode((v) => !v)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-extrabold ${
+                    routeReorderMode
+                      ? "bg-[#123C74] text-white"
+                      : "bg-[#E7EEF7] text-[#123C74]"
+                  }`}
+                >
+                  {routeReorderMode ? "Terminer" : "Réorganiser"}
+                </button>
+              </div>
             </div>
             <p className="mb-3 text-xs font-medium text-[#526173]">
               Distance à vol d’oiseau, indicative (sans retour au départ)
             </p>
 
             <div className="space-y-3">
-              {deliveries.map((d, i) => (
-                <DeliveryCard
-                  key={d.id}
-                  index={i + 1}
-                  delivery={d}
-                  featured={nextActiveDelivery?.id === d.id}
-                  onClick={() => {
-                    if (d.status === "pending" || d.status === "deferred") {
-                      setFocusedDeliveryId(d.id);
-                      go("focus");
-                    } else {
-                      setEditingDeliveryId(d.id);
-                      setSheet("edit-delivery");
+              {deliveries.map((d, i) => {
+                const isMovable =
+                  routeReorderMode && (d.status === "pending" || d.status === "deferred");
+                const prevMovable =
+                  i > 0 &&
+                  (deliveries[i - 1].status === "pending" ||
+                    deliveries[i - 1].status === "deferred");
+                const nextMovable =
+                  i < deliveries.length - 1 &&
+                  (deliveries[i + 1].status === "pending" ||
+                    deliveries[i + 1].status === "deferred");
+                return (
+                  <DeliveryCard
+                    key={d.id}
+                    index={i + 1}
+                    delivery={d}
+                    featured={nextActiveDelivery?.id === d.id}
+                    onMoveUp={
+                      isMovable ? () => handleMoveRouteDelivery(d.id, "up") : undefined
                     }
-                  }}
-                />
-              ))}
+                    onMoveDown={
+                      isMovable ? () => handleMoveRouteDelivery(d.id, "down") : undefined
+                    }
+                    canMoveUp={isMovable && prevMovable}
+                    canMoveDown={isMovable && nextMovable}
+                    onClick={() => {
+                      if (routeReorderMode) return;
+                      if (d.status === "pending" || d.status === "deferred") {
+                        setFocusedDeliveryId(d.id);
+                        go("focus");
+                      } else {
+                        setEditingDeliveryId(d.id);
+                        setSheet("edit-delivery");
+                      }
+                    }}
+                  />
+                );
+              })}
             </div>
           </div>
 
@@ -1916,7 +2165,10 @@ export default function PlanifWayApp() {
           : "Lien court en attente";
 
       const telHref = buildTelUrl(nextActiveDelivery.phone);
-      const waHref = buildWhatsAppUrl(nextActiveDelivery.phone);
+      const waHref = buildWhatsAppUrl(
+        nextActiveDelivery.phone,
+        settings.defaultCountryCode,
+      );
 
       return (
         <main className="flex h-full flex-col">
@@ -2276,7 +2528,7 @@ export default function PlanifWayApp() {
               <Brand />
               <div>
                 <b className="block">Planif Way</b>
-                <span className="text-sm text-[#687689]">Version 1.1 · Prête hors ligne</span>
+                <span className="text-sm text-[#687689]">Version 1.2 · Prête hors ligne</span>
               </div>
             </div>
 
@@ -2312,7 +2564,24 @@ export default function PlanifWayApp() {
                 <Icon name="navigate" className="text-[#123C74]" />
                 <span className="flex-1 font-bold">Application de navigation</span>
                 <span className="text-sm text-[#6B7888]">
-                  {settings.navApp === "waze" ? "Waze" : "Google Maps"}
+                  {settings.navApp === "waze"
+                    ? "Waze"
+                    : settings.navApp === "organic-maps"
+                      ? "Organic Maps"
+                      : "Google Maps"}
+                </span>
+                <Icon name="chevron" size={18} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSheet("country-code")}
+                className="flex min-h-16 w-full items-center gap-3 border-b border-[#E6EAF0] px-4 text-left"
+              >
+                <Icon name="whatsapp" className="text-[#123C74]" />
+                <span className="flex-1 font-bold">Indicatif WhatsApp</span>
+                <span className="text-sm text-[#6B7888]">
+                  +{settings.defaultCountryCode}
                 </span>
                 <Icon name="chevron" size={18} />
               </button>
@@ -2372,11 +2641,33 @@ export default function PlanifWayApp() {
               <button
                 type="button"
                 onClick={() => go("help")}
-                className="flex min-h-16 w-full items-center gap-3 px-4"
+                className="flex min-h-16 w-full items-center gap-3 border-b border-[#E6EAF0] px-4"
               >
                 <Icon name="info" className="text-[#123C74]" />
                 <span className="flex-1 text-left font-bold">
                   Aide partage WhatsApp & iOS
+                </span>
+                <Icon name="chevron" size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={handleExportFullBackup}
+                className="flex min-h-16 w-full items-center gap-3 border-b border-[#E6EAF0] px-4"
+              >
+                <Icon name="download" className="text-[#123C74]" />
+                <span className="flex-1 text-left font-bold">
+                  Sauvegarder l’historique (JSON)
+                </span>
+                <Icon name="chevron" size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => go("about")}
+                className="flex min-h-16 w-full items-center gap-3 px-4"
+              >
+                <Icon name="phone" className="text-[#123C74]" />
+                <span className="flex-1 text-left font-bold">
+                  À propos & confidentialité
                 </span>
                 <Icon name="chevron" size={18} />
               </button>
@@ -2398,6 +2689,47 @@ export default function PlanifWayApp() {
             </button>
           </div>
           <BottomNav active="settings" go={go} />
+        </main>
+      );
+    }
+
+    if (screen === "about") {
+      return (
+        <main className="flex h-full flex-col">
+          <Header title="À propos" onBack={() => go("settings")} />
+          <div className="flex-1 overflow-y-auto px-5 pt-4 space-y-4">
+            <div className="flex items-center gap-3 rounded-2xl bg-[#E7EEF7] p-4">
+              <Brand />
+              <div>
+                <b className="block text-lg">Planif Way</b>
+                <span className="text-sm text-[#687689]">
+                  Version 1.2 · Tournées pour livreurs
+                </span>
+              </div>
+            </div>
+            <div className="rounded-2xl border border-[#E0E6ED] bg-white p-4 space-y-2">
+              <h2 className="font-extrabold">Confidentialité & données</h2>
+              <p className="text-sm leading-relaxed text-[#526173]">
+                Les noms, numéros de téléphone, montants FCFA et positions de vos clients restent
+                stockés uniquement sur votre téléphone (IndexedDB).
+              </p>
+              <p className="text-sm leading-relaxed text-[#526173]">
+                Aucune donnée client n’est envoyée à un serveur tiers, hormis la résolution
+                technique anonyme des liens courts Google Maps (sans journalisation).
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#E0E6ED] bg-white p-4 space-y-2">
+              <h2 className="font-extrabold">Calcul & cartes</h2>
+              <p className="text-sm leading-relaxed text-[#526173]">
+                Tri par plus proche voisin + optimisation locale 2-opt à vol d’oiseau
+                (Haversine). Cartes OpenStreetMap avec mise en cache locale pour le mode hors
+                ligne.
+              </p>
+            </div>
+            <Button onClick={handleExportFullBackup} variant="secondary" icon="download" className="w-full">
+              Exporter une sauvegarde JSON
+            </Button>
+          </div>
         </main>
       );
     }
@@ -2605,7 +2937,15 @@ export default function PlanifWayApp() {
           editingDelivery={editingDelivery}
           preferredNavApp={settings.navApp}
           alwaysUseNavApp={settings.alwaysUseNavApp}
+          defaultCountryCode={settings.defaultCountryCode}
+          pendingShareLabel={pendingShare?.name || null}
           onSelectNavApp={handleSelectNavApp}
+          onSaveCountryCode={(code) => {
+            persistSettings((s) => ({ ...s, defaultCountryCode: code }));
+            showNotice(`Indicatif +${code} enregistré.`);
+          }}
+          onSaveFavoriteStart={handleSaveFavoriteStart}
+          onConfirmShareChoice={handleConfirmShareChoice}
           onConfirmDelivery={(amount) => {
             if (nextActiveDelivery) {
               setSheet(null);

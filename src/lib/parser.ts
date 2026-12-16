@@ -10,6 +10,8 @@ export interface ParsedLocationLine {
   lng: number | null;
   normalizedUrl?: string;
   labelHint?: string;
+  phoneHint?: string;
+  amountHint?: number;
   error?: string;
   isDuplicate?: boolean;
 }
@@ -159,13 +161,9 @@ function parseDmsCoordinates(input: string): { lat: number; lng: number } | null
   if (!m) return null;
 
   const lat =
-    Number(m[1]) +
-    Number(m[2]) / 60 +
-    Number(m[3].replace(",", ".")) / 3600;
+    Number(m[1]) + Number(m[2]) / 60 + Number(m[3].replace(",", ".")) / 3600;
   const lng =
-    Number(m[5]) +
-    Number(m[6]) / 60 +
-    Number(m[7].replace(",", ".")) / 3600;
+    Number(m[5]) + Number(m[6]) / 60 + Number(m[7].replace(",", ".")) / 3600;
 
   const signedLat = m[4].toUpperCase() === "S" ? -lat : lat;
   const dirLng = m[8].toUpperCase();
@@ -173,6 +171,60 @@ function parseDmsCoordinates(input: string): { lat: number; lng: number } | null
 
   if (!isValidCoordinatePair(signedLat, signedLng)) return null;
   return { lat: Number(signedLat.toFixed(6)), lng: Number(signedLng.toFixed(6)) };
+}
+
+/**
+ * Extrait nom, téléphone et montant FCFA éventuels autour d'un lien collé depuis WhatsApp.
+ */
+export function extractMetadataFromWhatsAppText(
+  fullText: string,
+  matchedToken: string,
+): { labelHint?: string; phoneHint?: string; amountHint?: number } {
+  let rest = fullText.replace(matchedToken, " ").trim();
+  if (!rest) return {};
+
+  let amountHint: number | undefined;
+  const fcfaMatch = rest.match(/\b(\d{1,3}(?:\s\d{3})+|\d{3,7})\s*(?:fcfa|cfa|f\b)/i);
+  if (fcfaMatch) {
+    const num = Number.parseInt(fcfaMatch[1].replace(/\s+/g, ""), 10);
+    if (Number.isFinite(num) && num > 0) {
+      amountHint = num;
+      rest = rest.replace(fcfaMatch[0], " ");
+    }
+  }
+
+  let phoneHint: string | undefined;
+  const intlPhone = rest.match(/(?:\+|00)\d{1,3}[\s.-]?(?:\d{2,3}[\s.-]?){2,5}\d{2,3}/);
+  const localPhone = rest.match(/\b0?\d{2}(?:[\s.-]?\d{2}){3,4}\b/);
+  const phoneMatch = intlPhone ?? localPhone;
+  if (phoneMatch) {
+    const digits = phoneMatch[0].replace(/\D/g, "");
+    if (digits.length >= 8 && digits.length <= 15) {
+      phoneHint = phoneMatch[0].trim();
+      rest = rest.replace(phoneMatch[0], " ");
+    }
+  }
+
+  if (amountHint === undefined) {
+    const numMatch = rest.match(/(?:^|\s)([1-9]\d{2,6})(?:\s|$)/);
+    if (numMatch) {
+      const num = Number.parseInt(numMatch[1], 10);
+      if (Number.isFinite(num) && num >= 100) {
+        amountHint = num;
+        rest = rest.replace(numMatch[0], " ");
+      }
+    }
+  }
+
+  // Nettoyer préfixes génériques WhatsApp ("Position :", "Client :", etc.)
+  const cleanedLabel = rest
+    .replace(/\b(?:position(?:\s+partag[ée]e)?|localisation|client|livraison)\b\s*:?/gi, " ")
+    .replace(/^[\s:|\-–•,./]+|[\s:|\-–•,./]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const labelHint = cleanedLabel.length >= 2 ? cleanedLabel.slice(0, 60) : undefined;
+  return { labelHint, phoneHint, amountHint };
 }
 
 /**
@@ -191,7 +243,7 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
   }
 
   // URI geo:lat,lng
-  const geoMatch = trimmed.match(/^geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i);
+  const geoMatch = trimmed.match(/geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i);
   if (geoMatch) {
     const coords = parsePair(geoMatch[1], geoMatch[2]);
     if (coords) {
@@ -200,6 +252,7 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
         kind: "coordinates",
         lat: coords.lat,
         lng: coords.lng,
+        ...extractMetadataFromWhatsAppText(trimmed, geoMatch[0]),
       };
     }
   }
@@ -209,11 +262,13 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
   const bareShortMatch = trimmed.match(
     /(?:^|\s)((?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/maps)\/[^\s<>()]+)/i,
   );
+  const rawToken = urlMatch?.[0] ?? bareShortMatch?.[1] ?? null;
   const rawUrlCandidate =
     urlMatch?.[0] ?? (bareShortMatch ? `https://${bareShortMatch[1]}` : null);
   const urlCandidate = rawUrlCandidate?.replace(/[.,;:'"!?]+$/, "") ?? null;
 
-  if (urlCandidate) {
+  if (urlCandidate && rawToken) {
+    const meta = extractMetadataFromWhatsAppText(trimmed, rawToken);
     const shortUrl = isAllowedShortMapsUrl(urlCandidate);
     if (shortUrl) {
       return {
@@ -222,6 +277,7 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
         lat: null,
         lng: null,
         normalizedUrl: shortUrl,
+        ...meta,
       };
     }
 
@@ -234,10 +290,9 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
           lat: coords.lat,
           lng: coords.lng,
           normalizedUrl: urlCandidate,
+          ...meta,
         };
       }
-      // Lien Google Maps valide sans coordonnées explicites dans l'URL (ex: /maps/place/Nom ou ?cid=...)
-      // -> résolu via /api/resolve-link (en ligne)
       const httpsUrl = urlCandidate.replace(/^http:\/\//i, "https://");
       return {
         raw: trimmed,
@@ -245,6 +300,7 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
         lat: null,
         lng: null,
         normalizedUrl: httpsUrl,
+        ...meta,
       };
     }
 
@@ -266,6 +322,7 @@ export function parseLocationLine(rawInput: string): ParsedLocationLine {
             lat: coords.lat,
             lng: coords.lng,
             normalizedUrl: urlCandidate,
+            ...meta,
           };
         }
       }
