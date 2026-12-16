@@ -7,7 +7,9 @@ import {
   recomputeDistancesForOrder,
 } from "@/lib/geo";
 import { buildNavigationUrl, buildWhatsAppUrl } from "@/lib/navigation";
+import { fetchOsrmDistancesFromStart, fetchOsrmRouteGeometry } from "@/lib/osrm";
 import { parseBatchLocations, parseLocationLine } from "@/lib/parser";
+import { applyDeliveryPricing, computeDeliveryFeeFromMeters, roundFcfa } from "@/lib/pricing";
 import { DEFAULT_SETTINGS } from "@/lib/storage";
 import type { Delivery, Tour } from "@/types/planif";
 import {
@@ -203,6 +205,87 @@ describe("Extraction WhatsApp, indicatif pays, Organic Maps et sauvegarde JSON",
     expect(parsed.app).toBe("Planif Way");
     expect(parsed.tours).toHaveLength(1);
     expect(parsed.settings.defaultCountryCode).toBe("228");
+  });
+});
+
+describe("Tarification au mètre (Option A + Approche 2) et OSRM", () => {
+  it("calcule les frais au mètre avec arrondi FCFA et sépare colis + frais", () => {
+    expect(roundFcfa(673.5, 50)).toBe(650);
+    expect(roundFcfa(676, 50)).toBe(700);
+    expect(computeDeliveryFeeFromMeters(1500, 0.5, 50)).toBe(750);
+
+    const base = {
+      ...makeDelivery("p1", "Koffi", 6.14, 1.2123),
+      packageAmount: 8000,
+      amount: 8000,
+      distanceFromStartMeters: 1500,
+      distanceSource: "osrm" as const,
+    };
+    const priced = applyDeliveryPricing(
+      base,
+      { lat: 6.13, lng: 1.21 },
+      { pricingEnabled: true, pricePerMeterFcfa: 0.5, roundingStepFcfa: 50 },
+    );
+    expect(priced.packageAmount).toBe(8000);
+    expect(priced.deliveryFee).toBe(750);
+    expect(priced.amount).toBe(8750);
+
+    // Respecte la modification manuelle des frais
+    const manual = applyDeliveryPricing(
+      { ...priced, deliveryFee: 500, feeManualOverride: true },
+      { lat: 6.13, lng: 1.21 },
+      { pricingEnabled: true, pricePerMeterFcfa: 0.5, roundingStepFcfa: 50 },
+    );
+    expect(manual.deliveryFee).toBe(500);
+    expect(manual.amount).toBe(8500);
+  });
+
+  it("récupère les distances routières OSRM et bascule proprement en null hors ligne", async () => {
+    const okTableFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({ code: "Ok", distances: [[0, 1840, 3210]] }),
+        { status: 200 },
+      );
+    const dists = await fetchOsrmDistancesFromStart(
+      { lat: 6.13, lng: 1.21 },
+      [
+        { lat: 6.14, lng: 1.22 },
+        { lat: 6.15, lng: 1.23 },
+      ],
+      okTableFetch,
+    );
+    expect(dists).toEqual([1840, 3210]);
+
+    const okRouteFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          code: "Ok",
+          routes: [
+            {
+              legs: [{ distance: 1840 }],
+              geometry: { coordinates: [[1.21, 6.13], [1.22, 6.14]] },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    const route = await fetchOsrmRouteGeometry(
+      { lat: 6.13, lng: 1.21 },
+      [{ lat: 6.14, lng: 1.22 }],
+      okRouteFetch,
+    );
+    expect(route?.legDistancesMeters).toEqual([1840]);
+    expect(route?.geometry).toEqual([
+      [6.13, 1.21],
+      [6.14, 1.22],
+    ]);
+
+    const offlineFetch: typeof fetch = async () => {
+      throw new Error("offline");
+    };
+    expect(
+      await fetchOsrmDistancesFromStart({ lat: 6.13, lng: 1.21 }, [{ lat: 6.14, lng: 1.22 }], offlineFetch),
+    ).toBeNull();
   });
 });
 

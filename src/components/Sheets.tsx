@@ -2,7 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { Button, Icon } from "@/components/ui";
-import type { Delivery, NavApp } from "@/types/planif";
+import { formatFcfa } from "@/lib/export";
+import { formatDistance } from "@/lib/geo";
+import { computeDeliveryFeeFromMeters } from "@/lib/pricing";
+import type { Delivery, NavApp, RoundingStepFcfa } from "@/types/planif";
 
 export type SheetKind =
   | "navigation"
@@ -17,6 +20,7 @@ export type SheetKind =
   | "country-code"
   | "save-favorite"
   | "share-confirm"
+  | "pricing-setting"
   | null;
 
 interface SheetsProps {
@@ -28,18 +32,35 @@ interface SheetsProps {
   preferredNavApp: NavApp;
   alwaysUseNavApp: boolean;
   defaultCountryCode: string;
+  pricingEnabled: boolean;
+  pricePerMeterFcfa: number;
+  roundingStepFcfa: RoundingStepFcfa;
   pendingShareLabel?: string | null;
   onSelectNavApp: (app: NavApp, alwaysUse: boolean, launchNow: boolean) => void;
   onConfirmDelivery: (amount: number) => void;
   onDeferDelivery: () => void;
   onCancelDelivery: () => void;
-  onSaveDeliveryEdit: (id: string, patch: { name: string; phone: string; amount: number }) => void;
+  onSaveDeliveryEdit: (
+    id: string,
+    patch: {
+      name: string;
+      phone: string;
+      packageAmount: number;
+      deliveryFee: number;
+      feeManualOverride: boolean;
+    },
+  ) => void;
   onExportCsv: () => void;
   onExportText: () => void;
   onSubmitCustomStart: (rawInput: string) => Promise<string | null>;
   onSaveCountryCode: (code: string) => void;
   onSaveFavoriteStart: (label: string) => void;
   onConfirmShareChoice: (mode: "append" | "new") => void;
+  onSavePricingSettings: (patch: {
+    pricingEnabled: boolean;
+    pricePerMeterFcfa: number;
+    roundingStepFcfa: RoundingStepFcfa;
+  }) => void;
 }
 
 const COUNTRY_PRESETS = [
@@ -60,6 +81,9 @@ export function Sheets({
   preferredNavApp,
   alwaysUseNavApp,
   defaultCountryCode,
+  pricingEnabled,
+  pricePerMeterFcfa,
+  roundingStepFcfa,
   pendingShareLabel,
   onSelectNavApp,
   onConfirmDelivery,
@@ -72,6 +96,7 @@ export function Sheets({
   onSaveCountryCode,
   onSaveFavoriteStart,
   onConfirmShareChoice,
+  onSavePricingSettings,
 }: SheetsProps) {
   const [navChoice, setNavChoice] = useState<NavApp>(preferredNavApp);
   const [alwaysCheck, setAlwaysCheck] = useState(alwaysUseNavApp);
@@ -79,7 +104,13 @@ export function Sheets({
 
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
-  const [editAmount, setEditAmount] = useState("0");
+  const [editPackageAmount, setEditPackageAmount] = useState("0");
+  const [editDeliveryFee, setEditDeliveryFee] = useState("0");
+  const [editFeeManual, setEditFeeManual] = useState(false);
+
+  const [priceEnabledInput, setPriceEnabledInput] = useState(pricingEnabled);
+  const [pricePerMeterInput, setPricePerMeterInput] = useState(String(pricePerMeterFcfa));
+  const [roundingInput, setRoundingInput] = useState<RoundingStepFcfa>(roundingStepFcfa);
 
   const [customStartInput, setCustomStartInput] = useState("");
   const [customStartError, setCustomStartError] = useState<string | null>(null);
@@ -92,7 +123,18 @@ export function Sheets({
     setNavChoice(preferredNavApp);
     setAlwaysCheck(alwaysUseNavApp);
     setCountryInput(defaultCountryCode);
-  }, [preferredNavApp, alwaysUseNavApp, defaultCountryCode, sheet]);
+    setPriceEnabledInput(pricingEnabled);
+    setPricePerMeterInput(String(pricePerMeterFcfa));
+    setRoundingInput(roundingStepFcfa);
+  }, [
+    preferredNavApp,
+    alwaysUseNavApp,
+    defaultCountryCode,
+    pricingEnabled,
+    pricePerMeterFcfa,
+    roundingStepFcfa,
+    sheet,
+  ]);
 
   useEffect(() => {
     if (sheet === "confirm" && activeDelivery) {
@@ -101,7 +143,11 @@ export function Sheets({
     if (sheet === "edit-delivery" && editingDelivery) {
       setEditName(editingDelivery.name || "");
       setEditPhone(editingDelivery.phone || "");
-      setEditAmount(String(editingDelivery.amount || 0));
+      const pkg = editingDelivery.packageAmount ?? (editingDelivery.deliveryFee !== undefined ? 0 : editingDelivery.amount || 0);
+      const fee = editingDelivery.deliveryFee ?? 0;
+      setEditPackageAmount(String(pkg));
+      setEditDeliveryFee(String(fee));
+      setEditFeeManual(Boolean(editingDelivery.feeManualOverride));
     }
     if (sheet === "custom-start") {
       setCustomStartError(null);
@@ -426,11 +472,102 @@ export function Sheets({
           </>
         )}
 
+        {sheet === "pricing-setting" && (
+          <>
+            <h2 className="text-2xl font-black">Tarif au mètre</h2>
+            <p className="mt-1 text-sm text-[#687689]">
+              Calcule automatiquement les frais de livraison depuis le point de départ.
+            </p>
+            <button
+              type="button"
+              onClick={() => setPriceEnabledInput((v) => !v)}
+              className="mt-5 flex min-h-14 w-full items-center justify-between rounded-2xl border border-[#DDE3EA] px-4"
+            >
+              <span className="font-bold">Activer le calcul automatique</span>
+              <span
+                className={`relative h-7 w-12 rounded-full transition ${
+                  priceEnabledInput ? "bg-[#178653]" : "bg-[#C8D1DC]"
+                }`}
+              >
+                <span
+                  className={`absolute top-1 size-5 rounded-full bg-white shadow-sm transition-all ${
+                    priceEnabledInput ? "left-6" : "left-1"
+                  }`}
+                />
+              </span>
+            </button>
+
+            <div className="mt-4">
+              <label htmlFor="rate-meter" className="block text-sm font-bold">
+                Tarif par mètre (FCFA / m)
+              </label>
+              <div className="mt-1.5 flex h-13 items-center rounded-2xl border-2 border-[#CBD5E1] px-4 focus-within:border-[#2D68AC]">
+                <input
+                  id="rate-meter"
+                  inputMode="decimal"
+                  value={pricePerMeterInput}
+                  onChange={(e) => setPricePerMeterInput(e.target.value.replace(",", "."))}
+                  placeholder="0.5"
+                  className="min-w-0 flex-1 bg-transparent text-lg font-extrabold outline-none"
+                />
+                <span className="font-bold text-[#637285]">FCFA / m</span>
+              </div>
+              <p className="mt-1.5 text-xs font-semibold text-[#123C74]">
+                Aperçu pour 1 500 m :{" "}
+                {formatFcfa(
+                  computeDeliveryFeeFromMeters(
+                    1500,
+                    Number.parseFloat(pricePerMeterInput) || 0,
+                    roundingInput,
+                  ),
+                )}{" "}
+                FCFA
+              </p>
+            </div>
+
+            <div className="mt-4">
+              <p className="text-sm font-bold">Arrondi des frais</p>
+              <div className="mt-2 grid grid-cols-4 gap-2">
+                {([1, 25, 50, 100] as RoundingStepFcfa[]).map((step) => (
+                  <button
+                    type="button"
+                    key={step}
+                    onClick={() => setRoundingInput(step)}
+                    className={`h-11 rounded-xl border text-xs font-extrabold ${
+                      roundingInput === step
+                        ? "border-2 border-[#123C74] bg-[#E7EEF7] text-[#123C74]"
+                        : "border-[#DDE3EA] bg-white"
+                    }`}
+                  >
+                    {step === 1 ? "Exact" : `${step} F`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <Button
+              onClick={() => {
+                const parsedRate = Number.parseFloat(pricePerMeterInput.replace(",", "."));
+                onSavePricingSettings({
+                  pricingEnabled: priceEnabledInput,
+                  pricePerMeterFcfa: Number.isFinite(parsedRate) && parsedRate >= 0 ? parsedRate : 0,
+                  roundingStepFcfa: roundingInput,
+                });
+                close();
+              }}
+              icon="check"
+              className="mt-6 w-full"
+            >
+              Enregistrer le tarif
+            </Button>
+          </>
+        )}
+
         {sheet === "edit-delivery" && editingDelivery && (
           <>
             <h2 className="text-2xl font-black">Détails de la livraison</h2>
             <p className="mt-1 text-sm text-[#687689]">
-              Tous ces champs sont optionnels.
+              Montant colis et frais de livraison séparés.
             </p>
             <div className="mt-5 space-y-4">
               <div>
@@ -460,19 +597,64 @@ export function Sheets({
                 />
               </div>
               <div>
-                <label htmlFor="edit-amount" className="block text-sm font-bold">
-                  Montant à encaisser (FCFA)
+                <label htmlFor="edit-pkg" className="block text-sm font-bold">
+                  Montant colis / commande (FCFA)
                 </label>
                 <div className="mt-1.5 flex h-13 items-center rounded-2xl border-2 border-[#CBD5E1] px-4 focus-within:border-[#2D68AC]">
                   <input
-                    id="edit-amount"
+                    id="edit-pkg"
                     inputMode="numeric"
-                    value={editAmount}
-                    onChange={(e) => setEditAmount(e.target.value)}
+                    value={editPackageAmount}
+                    onChange={(e) => setEditPackageAmount(e.target.value)}
                     className="min-w-0 flex-1 bg-transparent text-lg font-extrabold outline-none"
                   />
                   <span className="font-bold text-[#637285]">FCFA</span>
                 </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between">
+                  <label htmlFor="edit-fee" className="block text-sm font-bold">
+                    Frais de livraison (FCFA)
+                  </label>
+                  {pricingEnabled &&
+                    editingDelivery.distanceFromStartMeters !== null &&
+                    editingDelivery.distanceFromStartMeters !== undefined && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const auto = computeDeliveryFeeFromMeters(
+                            editingDelivery.distanceFromStartMeters,
+                            pricePerMeterFcfa,
+                            roundingStepFcfa,
+                          );
+                          setEditDeliveryFee(String(auto));
+                          setEditFeeManual(false);
+                        }}
+                        className="text-xs font-extrabold text-[#123C74] underline"
+                      >
+                        Auto ({formatDistance(editingDelivery.distanceFromStartMeters)})
+                      </button>
+                    )}
+                </div>
+                <div className="mt-1.5 flex h-13 items-center rounded-2xl border-2 border-[#CBD5E1] px-4 focus-within:border-[#2D68AC]">
+                  <input
+                    id="edit-fee"
+                    inputMode="numeric"
+                    value={editDeliveryFee}
+                    onChange={(e) => {
+                      setEditDeliveryFee(e.target.value);
+                      setEditFeeManual(true);
+                    }}
+                    className="min-w-0 flex-1 bg-transparent text-lg font-extrabold outline-none"
+                  />
+                  <span className="font-bold text-[#637285]">FCFA</span>
+                </div>
+              </div>
+              <div className="flex items-center justify-between rounded-2xl bg-[#E7EEF7] px-4 py-3">
+                <span className="text-sm font-bold text-[#41536A]">Total à encaisser</span>
+                <b className="text-lg text-[#123C74]">
+                  {formatFcfa(parseAmount(editPackageAmount) + parseAmount(editDeliveryFee))} FCFA
+                </b>
               </div>
             </div>
             <Button
@@ -480,7 +662,9 @@ export function Sheets({
                 onSaveDeliveryEdit(editingDelivery.id, {
                   name: editName.trim(),
                   phone: editPhone.trim(),
-                  amount: parseAmount(editAmount),
+                  packageAmount: parseAmount(editPackageAmount),
+                  deliveryFee: parseAmount(editDeliveryFee),
+                  feeManualOverride: editFeeManual,
                 })
               }
               icon="check"

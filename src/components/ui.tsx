@@ -408,9 +408,18 @@ export function DeliveryCard({
               <p className="truncate text-[14px] text-[#526173]">{subtitle}</p>
             </div>
             <div className="flex items-center gap-1 shrink-0">
-              <span className="whitespace-nowrap text-base font-extrabold">
-                {delivery.amount > 0 ? `${formatFcfa(delivery.amount)} FCFA` : "0 FCFA"}
-              </span>
+              <div className="text-right">
+                <span className="block whitespace-nowrap text-base font-extrabold">
+                  {delivery.amount > 0 ? `${formatFcfa(delivery.amount)} FCFA` : "0 FCFA"}
+                </span>
+                {(delivery.deliveryFee ?? 0) > 0 && (
+                  <span className="block whitespace-nowrap text-[11px] font-semibold text-[#526173]">
+                    {(delivery.packageAmount ?? 0) > 0
+                      ? `Colis ${formatFcfa(delivery.packageAmount ?? 0)} + Livr. ${formatFcfa(delivery.deliveryFee ?? 0)}`
+                      : `Frais livr. ${formatFcfa(delivery.deliveryFee ?? 0)}`}
+                  </span>
+                )}
+              </div>
               {onDelete && (
                 <button
                   type="button"

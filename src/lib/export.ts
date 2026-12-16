@@ -15,6 +15,8 @@ export function getTourStats(deliveries: Delivery[]) {
 
   const totalToCollect = active.reduce((sum, d) => sum + (d.amount || 0), 0);
   const totalCollected = delivered.reduce((sum, d) => sum + (d.amount || 0), 0);
+  const totalDeliveryFees = active.reduce((sum, d) => sum + (d.deliveryFee || 0), 0);
+  const totalCollectedFees = delivered.reduce((sum, d) => sum + (d.deliveryFee || 0), 0);
 
   return {
     activeCount: active.length,
@@ -25,6 +27,8 @@ export function getTourStats(deliveries: Delivery[]) {
     remainingCount: pending.length + deferred.length,
     totalToCollect,
     totalCollected,
+    totalDeliveryFees,
+    totalCollectedFees,
   };
 }
 
@@ -66,13 +70,30 @@ function escapeCsvCell(value: string): string {
 }
 
 export function buildTourCsv(tour: Tour): string {
-  const header = ["Ordre", "Client / Réf", "Téléphone", "Statut", "Distance", "Montant (FCFA)", "Latitude", "Longitude"];
+  const header = [
+    "Ordre",
+    "Client / Réf",
+    "Téléphone",
+    "Statut",
+    "Distance étape",
+    "Distance départ (m)",
+    "Colis (FCFA)",
+    "Frais livraison (FCFA)",
+    "Total (FCFA)",
+    "Latitude",
+    "Longitude",
+  ];
   const rows = tour.deliveries.map((d, idx) => [
     String(idx + 1),
     d.name || `Livraison ${idx + 1}`,
     d.phone || "",
     STATUS_LABEL[d.status],
     formatDistance(d.distanceFromPrevMeters),
+    d.distanceFromStartMeters !== null && d.distanceFromStartMeters !== undefined
+      ? String(Math.round(d.distanceFromStartMeters))
+      : "",
+    String(d.packageAmount ?? 0),
+    String(d.deliveryFee ?? 0),
     String(d.amount || 0),
     d.lat !== null ? String(d.lat) : "",
     d.lng !== null ? String(d.lng) : "",
@@ -85,10 +106,14 @@ export function buildTourCsv(tour: Tour): string {
 export function buildTourTextSummary(tour: Tour): string {
   const stats = getTourStats(tour.deliveries);
   const header = `Planif Way — Tournée (${formatTourDate(tour.startedAt)})`;
-  const summary = `Livrées : ${stats.deliveredCount}/${stats.activeCount} · Encaissé : ${formatFcfa(stats.totalCollected)} FCFA`;
+  const summary = `Livrées : ${stats.deliveredCount}/${stats.activeCount} · Encaissé : ${formatFcfa(stats.totalCollected)} FCFA (dont ${formatFcfa(stats.totalCollectedFees)} FCFA de livraison)`;
   const lines = tour.deliveries.map((d, idx) => {
     const label = d.name || `Client ${idx + 1}`;
-    const amount = `${formatFcfa(d.amount)} FCFA`;
+    const feePart =
+      (d.deliveryFee ?? 0) > 0
+        ? ` [Colis ${formatFcfa(d.packageAmount ?? 0)} + Livr. ${formatFcfa(d.deliveryFee ?? 0)}]`
+        : "";
+    const amount = `${formatFcfa(d.amount)} FCFA${feePart}`;
     return `${idx + 1}. ${label} — ${STATUS_LABEL[d.status]} — ${amount}`;
   });
   return [header, summary, "", ...lines].join("\n");

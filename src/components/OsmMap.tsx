@@ -22,6 +22,7 @@ interface OsmMapProps {
   startPoint: GeoPoint | null;
   liveGps?: GeoPoint | null;
   deliveries?: Delivery[];
+  routeGeometry?: Array<[number, number]>;
   featuredDeliveryId?: string | null;
   offline?: boolean;
   className?: string;
@@ -34,6 +35,7 @@ export default function OsmMap({
   startPoint,
   liveGps = null,
   deliveries = [],
+  routeGeometry,
   featuredDeliveryId = null,
   offline = false,
   className = "h-56",
@@ -291,7 +293,13 @@ export default function OsmMap({
         });
       });
 
-      if (routePath.length >= 2) {
+      if (routeGeometry && routeGeometry.length >= 2) {
+        L.polyline(routeGeometry, {
+          color: "#123C74",
+          weight: 4,
+          opacity: 0.9,
+        }).addTo(group);
+      } else if (routePath.length >= 2) {
         L.polyline(routePath, {
           color: "#123C74",
           weight: 3.5,
@@ -316,7 +324,7 @@ export default function OsmMap({
     return () => {
       cancelled = true;
     };
-  }, [mode, startPoint, deliveries, featuredDeliveryId]);
+  }, [mode, startPoint, deliveries, routeGeometry, featuredDeliveryId]);
 
   const handleRecenter = useCallback(() => {
     const map = mapRef.current;

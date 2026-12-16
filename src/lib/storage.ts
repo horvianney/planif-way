@@ -15,6 +15,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   onboardingCompleted: false,
   simulatedOffline: false,
   favoriteStarts: [],
+  pricingEnabled: true,
+  pricePerMeterFcfa: 0.5,
+  roundingStepFcfa: 50,
 };
 
 function openDatabase(): Promise<IDBDatabase> {

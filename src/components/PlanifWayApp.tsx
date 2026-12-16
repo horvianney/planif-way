@@ -45,6 +45,8 @@ import {
   formatCoordsLabel,
 } from "@/lib/navigation";
 import { parseBatchLocations, parseLocationLine, type ParsedLocationLine } from "@/lib/parser";
+import { fetchOsrmDistancesFromStart, fetchOsrmRouteGeometry } from "@/lib/osrm";
+import { applyDeliveryPricing } from "@/lib/pricing";
 import { resolveShortMapsLink } from "@/lib/shortLinks";
 import {
   DEFAULT_SETTINGS,
@@ -541,11 +543,26 @@ export default function PlanifWayApp() {
         upsertTour(finished);
         window.setTimeout(() => setScreen("complete"), 900);
       } else {
-        upsertTour({ ...activeTour, deliveries: recalculated });
+        upsertTour({ ...activeTour, deliveries: recalculated, routeGeometry: undefined });
+        if (!isOffline && origin) {
+          const coordsList = remaining
+            .filter((d) => d.lat !== null && d.lng !== null)
+            .map((d) => ({ lat: d.lat!, lng: d.lng! }));
+          if (coordsList.length > 0) {
+            void fetchOsrmRouteGeometry(origin, coordsList).then((osrmRes) => {
+              if (!osrmRes) return;
+              upsertTour({
+                ...activeTour,
+                deliveries: recalculated,
+                routeGeometry: osrmRes.geometry,
+              });
+            });
+          }
+        }
         window.setTimeout(() => setScreen("focus"), 900);
       }
     },
-    [activeTour, upsertTour],
+    [activeTour, isOffline, upsertTour],
   );
 
   useEffect(() => {
@@ -853,10 +870,11 @@ export default function PlanifWayApp() {
     const tourId = existingTour ? existingTour.id : makeId("tour");
 
     const availableSlots = MAX_DELIVERIES_PER_TOUR - (existingTour?.deliveries.length ?? 0);
+    const effectiveStart = startPoint ?? existingTour?.startPoint ?? null;
     const toAdd: Delivery[] = validEntries.slice(0, Math.max(0, availableSlots)).map((e, idx) => {
       const hasCoords =
         typeof e.resolvedLat === "number" && typeof e.resolvedLng === "number";
-      return {
+      const base: Delivery = {
         id: makeId("del"),
         tourId,
         lat: hasCoords ? e.resolvedLat! : null,
@@ -866,12 +884,14 @@ export default function PlanifWayApp() {
         resolutionStatus: hasCoords ? "resolved" : "pending_network",
         name: e.resolvedLabel ?? "",
         phone: e.resolvedPhone ?? "",
+        packageAmount: e.resolvedAmount ?? 0,
         amount: e.resolvedAmount ?? 0,
         status: "pending",
         orderIndex: (existingTour?.deliveries.length ?? 0) + idx,
         distanceFromPrevMeters: null,
         createdAt: Date.now(),
       };
+      return applyDeliveryPricing(base, effectiveStart, settings);
     });
 
     const merged = existingTour ? [...existingTour.deliveries, ...toAdd] : toAdd;
@@ -908,15 +928,69 @@ export default function PlanifWayApp() {
     }
 
     const result = calculateNearestNeighborRoute(origin, activeTour.deliveries);
+    const pricedDeliveries = result.deliveries.map((d) =>
+      applyDeliveryPricing(d, origin, settings),
+    );
     const nextTour: Tour = {
       ...activeTour,
       startPoint: origin,
       status: "active",
-      deliveries: result.deliveries,
+      deliveries: pricedDeliveries,
+      routeGeometry: undefined,
     };
     upsertTour(nextTour);
     setFocusedDeliveryId(null);
     go("route");
+
+    if (!isOffline) {
+      const resolvedActive = pricedDeliveries.filter(
+        (d) =>
+          d.status !== "cancelled" &&
+          d.lat !== null &&
+          d.lng !== null,
+      );
+      if (resolvedActive.length > 0) {
+        const coordsList = resolvedActive.map((d) => ({ lat: d.lat!, lng: d.lng! }));
+        void Promise.all([
+          fetchOsrmDistancesFromStart(origin, coordsList),
+          fetchOsrmRouteGeometry(origin, coordsList),
+        ]).then(([startRoadDistances, routeOsrm]) => {
+          if (!startRoadDistances && !routeOsrm) return;
+
+          const byId = new Map<
+            string,
+            { startDist?: number; legDist?: number }
+          >();
+          resolvedActive.forEach((d, idx) => {
+            byId.set(d.id, {
+              startDist: startRoadDistances ? startRoadDistances[idx] : undefined,
+              legDist: routeOsrm ? routeOsrm.legDistancesMeters[idx] : undefined,
+            });
+          });
+
+          const updatedDeliveries = pricedDeliveries.map((d) => {
+            const info = byId.get(d.id);
+            if (!info) return d;
+            const withRoad: Delivery = {
+              ...d,
+              distanceFromStartMeters:
+                info.startDist !== undefined ? info.startDist : d.distanceFromStartMeters,
+              distanceFromPrevMeters:
+                info.legDist !== undefined ? info.legDist : d.distanceFromPrevMeters,
+              distanceSource: "osrm",
+            };
+            return applyDeliveryPricing(withRoad, origin, settings);
+          });
+
+          upsertTour({
+            ...nextTour,
+            deliveries: updatedDeliveries,
+            routeGeometry: routeOsrm?.geometry,
+          });
+          showNotice("Distances routières OSRM calculées.");
+        });
+      }
+    }
   };
 
   const launchExternalNav = (app: NavApp, delivery: Delivery) => {
@@ -948,11 +1022,27 @@ export default function PlanifWayApp() {
 
   const handleSaveDeliveryEdit = (
     id: string,
-    patch: { name: string; phone: string; amount: number },
+    patch: {
+      name: string;
+      phone: string;
+      packageAmount: number;
+      deliveryFee: number;
+      feeManualOverride: boolean;
+    },
   ) => {
     if (!activeTour) return;
     const nextDeliveries = activeTour.deliveries.map((d) =>
-      d.id === id ? { ...d, ...patch } : d,
+      d.id === id
+        ? {
+            ...d,
+            name: patch.name,
+            phone: patch.phone,
+            packageAmount: patch.packageAmount,
+            deliveryFee: patch.deliveryFee,
+            feeManualOverride: patch.feeManualOverride,
+            amount: patch.packageAmount + patch.deliveryFee,
+          }
+        : d,
     );
     upsertTour({ ...activeTour, deliveries: nextDeliveries });
     setSheet(null);
@@ -2017,13 +2107,23 @@ export default function PlanifWayApp() {
           />
           {isOffline && <OfflineBanner />}
           <div className="mx-5 mt-2 grid grid-cols-2 rounded-2xl bg-[#123C74] p-4 text-white">
-            <div className="border-r border-white/25">
+            <div className="border-r border-white/25 pr-2">
               <p className="text-sm font-semibold text-[#D9E8FA]">TOTAL TOURNÉE</p>
               <b className="mt-1 block text-xl">{formatFcfa(stats.totalToCollect)} FCFA</b>
+              {stats.totalDeliveryFees > 0 && (
+                <span className="mt-0.5 block text-[11px] text-[#D9E8FA]">
+                  dont {formatFcfa(stats.totalDeliveryFees)} F livraison
+                </span>
+              )}
             </div>
             <div className="pl-4">
               <p className="text-sm font-semibold text-[#D9E8FA]">ENCAISSÉ</p>
               <b className="mt-1 block text-xl">{formatFcfa(stats.totalCollected)} FCFA</b>
+              {stats.totalCollectedFees > 0 && (
+                <span className="mt-0.5 block text-[11px] text-[#D9E8FA]">
+                  dont {formatFcfa(stats.totalCollectedFees)} F livraison
+                </span>
+              )}
             </div>
           </div>
 
@@ -2035,6 +2135,7 @@ export default function PlanifWayApp() {
                   startPoint={activeTour?.startPoint ?? startPoint}
                   liveGps={liveGps}
                   deliveries={deliveries}
+                  routeGeometry={activeTour?.routeGeometry}
                   featuredDeliveryId={nextActiveDelivery?.id ?? null}
                   offline={isOffline}
                   className={routeMapExpanded ? "h-80 transition-all" : "h-48 transition-all"}
@@ -2074,7 +2175,9 @@ export default function PlanifWayApp() {
               </div>
             </div>
             <p className="mb-3 text-xs font-medium text-[#526173]">
-              Distance à vol d’oiseau, indicative (sans retour au départ)
+              {deliveries.some((d) => d.distanceSource === "osrm")
+                ? "Distances routières OSRM (sans retour au départ)"
+                : "Distance à vol d’oiseau, indicative (sans retour au départ)"}
             </p>
 
             <div className="space-y-3">
@@ -2585,6 +2688,25 @@ export default function PlanifWayApp() {
                 <Icon name="chevron" size={18} />
               </button>
 
+              <button
+                type="button"
+                onClick={() => setSheet("pricing-setting")}
+                className="flex min-h-16 w-full items-center gap-3 border-b border-[#E6EAF0] px-4 text-left"
+              >
+                <Icon name="route" className="text-[#123C74]" />
+                <span className="flex-1 font-bold">Tarif au mètre</span>
+                <span className="text-sm text-[#6B7888]">
+                  {settings.pricingEnabled
+                    ? `${settings.pricePerMeterFcfa} F/m · ${
+                        settings.roundingStepFcfa === 1
+                          ? "Exact"
+                          : `Arr. ${settings.roundingStepFcfa}`
+                      }`
+                    : "Désactivé"}
+                </span>
+                <Icon name="chevron" size={18} />
+              </button>
+
               <div className="flex min-h-16 w-full items-center gap-3 border-b border-[#E6EAF0] px-4 text-left">
                 <Icon name="download" className="text-[#123C74]" />
                 <span className="flex-1 font-bold">Devise</span>
@@ -2937,11 +3059,30 @@ export default function PlanifWayApp() {
           preferredNavApp={settings.navApp}
           alwaysUseNavApp={settings.alwaysUseNavApp}
           defaultCountryCode={settings.defaultCountryCode}
+          pricingEnabled={settings.pricingEnabled}
+          pricePerMeterFcfa={settings.pricePerMeterFcfa}
+          roundingStepFcfa={settings.roundingStepFcfa}
           pendingShareLabel={pendingShare?.name || null}
           onSelectNavApp={handleSelectNavApp}
           onSaveCountryCode={(code) => {
             persistSettings((s) => ({ ...s, defaultCountryCode: code }));
             showNotice(`Indicatif +${code} enregistré.`);
+          }}
+          onSavePricingSettings={(patch) => {
+            const updatedSettings = { ...settings, ...patch };
+            persistSettings(() => updatedSettings);
+            if (activeTour && activeTour.status !== "completed") {
+              const origin = activeTour.startPoint ?? startPoint;
+              const repriced = activeTour.deliveries.map((d) =>
+                applyDeliveryPricing(d, origin, updatedSettings),
+              );
+              upsertTour({ ...activeTour, deliveries: repriced });
+            }
+            showNotice(
+              patch.pricingEnabled
+                ? `Tarif mis à jour : ${patch.pricePerMeterFcfa} FCFA/m.`
+                : "Calcul automatique désactivé.",
+            );
           }}
           onSaveFavoriteStart={handleSaveFavoriteStart}
           onConfirmShareChoice={handleConfirmShareChoice}
